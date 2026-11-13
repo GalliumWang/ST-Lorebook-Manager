@@ -1,0 +1,19 @@
+{
+  "display_name": "世界书管理 · Lorebook Manager",
+  "loading_order": 100,
+  "requires": [],
+  "optional": [],
+  "js": "index.js",
+  "css": "style.css",
+  "author": "Gallium Wang",
+  "version": "1.0.0",
+  "minimum_client_version": "1.13.0",
+  "homePage": "https://github.com/GalliumWang/ST-Lorebook-Manager",
+  "auto_update": true,
+  "hooks": {
+    "activate": "onActivate",
+    "enable": "onEnable",
+    "disable": "onDisable",
+    "delete": "onDisable"
+  }
+}

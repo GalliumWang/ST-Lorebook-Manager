@@ -1,0 +1,624 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+const __dirname = path.dirname(fileURLToPath(import.meta.url));
+const PROJECT_ROOT = path.resolve(__dirname, '..');
+
+test('style.css & manifest.json: strict slm-* CSS namespace, z-index contract, and lifecycle hooks', () => {
+    const manifest = JSON.parse(fs.readFileSync(path.join(PROJECT_ROOT, 'manifest.json'), 'utf8'));
+    assert.equal(manifest.version, '1.0.0');
+    assert.deepEqual(manifest.hooks, {
+        activate: 'onActivate',
+        enable: 'onEnable',
+        disable: 'onDisable',
+        delete: 'onDisable',
+    });
+
+    const css = fs.readFileSync(path.join(PROJECT_ROOT, 'style.css'), 'utf8');
+    assert.match(css, /z-index:\s*2990\b/, 'Workbench must sit at z-index 2990');
+    assert.match(css, /z-index:\s*3050\b/, 'Sub-modals must sit at z-index 3050');
+    assert.doesNotMatch(css, /color-mix\(/, 'Must not rely on unguarded color-mix()');
+
+    // Strip comments and @keyframes blocks, unwrap @media headers, then verify every selector starts with #slm- or .slm-
+    const withoutComments = css.replace(/\/\*[\s\S]*?\*\//g, '');
+    const withoutKeyframes = withoutComments.replace(/@keyframes\s+slm\w+\s*\{[\s\S]*?\}\s*\}/g, '');
+    const unwrappedMedia = withoutKeyframes.replace(/@media\s*\([^)]*\)\s*\{/g, '');
+    const ruleHeaders = [...unwrappedMedia.matchAll(/([^{}@]+)\{/g)].map(m => m[1].trim()).filter(Boolean);
+
+    assert.ok(ruleHeaders.length > 40);
+    for (const header of ruleHeaders) {
+        const selectors = header.split(',').map(s => s.trim()).filter(Boolean);
+        for (const sel of selectors) {
+            assert.match(
+                sel,
+                /^(#slm-|\.slm-)/,
+                `Unscoped CSS selector detected outside slm-* namespace: "${sel}"`,
+            );
+        }
+    }
+
+    // Ensure zero AI generation / web scraper / CharacterLibrary coupling in runtime source
+    for (const rel of ['index.js', 'src/adapter.js', 'src/manager.js', 'src/dialogs.js', 'src/schema.js', 'src/folders.js']) {
+        const src = fs.readFileSync(path.join(PROJECT_ROOT, rel), 'utf8');
+        assert.doesNotMatch(src, /openCharModalElevated/);
+        assert.doesNotMatch(src, /Generate with AI/i);
+        assert.doesNotMatch(src, /new\s+KeyboardEvent\(\s*['"]keydown['"]\s*,\s*\{\s*key:\s*['"]Escape['"]/);
+    }
+});
+
+// Lightweight zero-dependency DOM shim to exercise index.js lifecycle + manager.js interactive flows
+function installMiniDOM() {
+    class ClassList {
+        constructor(el) {
+            this.el = el;
+            this.set = new Set();
+        }
+        _syncFromString(str) {
+            this.set = new Set(String(str || '').split(/\s+/).filter(Boolean));
+        }
+        _toString() {
+            return [...this.set].join(' ');
+        }
+        add(...names) { names.forEach(n => n && this.set.add(n)); }
+        remove(...names) { names.forEach(n => this.set.delete(n)); }
+        contains(n) { return this.set.has(n); }
+        toggle(n, force) {
+            const should = force === undefined ? !this.set.has(n) : Boolean(force);
+            if (should) this.set.add(n);
+            else this.set.delete(n);
+            return should;
+        }
+    }
+
+    function decodeEntities(str) {
+        return String(str || '')
+            .replace(/&lt;/g, '<')
+            .replace(/&gt;/g, '>')
+            .replace(/&quot;/g, '"')
+            .replace(/&#39;/g, "'")
+            .replace(/&amp;/g, '&');
+    }
+
+    function camelCaseData(attrName) {
+        return attrName
+            .slice(5)
+            .replace(/-([a-z])/g, (_, ch) => ch.toUpperCase());
+    }
+
+    class MiniElement {
+        constructor(tagName) {
+            this.tagName = String(tagName || 'DIV').toUpperCase();
+            this.id = '';
+            this.classList = new ClassList(this);
+            this.dataset = {};
+            this.attributes = new Map();
+            this.style = {
+                setProperty(k, v) { this[k] = v; },
+            };
+            this.children = [];
+            this.parentElement = null;
+            this.listeners = new Map();
+            this._textContent = '';
+            this.value = '';
+            this.checked = false;
+            this.disabled = false;
+            this.selectionStart = 0;
+            this.selectionEnd = 0;
+            this.scrollHeight = 120;
+        }
+
+        get className() { return this.classList._toString(); }
+        set className(v) { this.classList._syncFromString(v); }
+
+        get firstElementChild() { return this.children[0] || null; }
+
+        get isConnected() {
+            let cur = this;
+            while (cur) {
+                if (cur === globalThis.document?.body || cur === globalThis.document?.documentElement) return true;
+                cur = cur.parentElement;
+            }
+            return false;
+        }
+
+        get textContent() {
+            if (this.children.length === 0) return this._textContent;
+            return this.children.map(c => c.textContent).join('');
+        }
+        set textContent(v) {
+            this.children = [];
+            this._textContent = String(v ?? '');
+        }
+
+        get innerHTML() {
+            return this._rawInner || this._textContent;
+        }
+        set innerHTML(html) {
+            this._rawInner = String(html ?? '');
+            this._textContent = '';
+            this.children = [];
+            const parsed = parseFragment(this._rawInner);
+            for (const ch of parsed) this.appendChild(ch);
+        }
+
+        setAttribute(k, v) {
+            const val = String(v);
+            this.attributes.set(k, val);
+            if (k === 'id') this.id = val;
+            else if (k === 'class') this.className = val;
+            else if (k === 'value') this.value = val;
+            else if (k === 'checked') this.checked = true;
+            else if (k === 'disabled') this.disabled = true;
+            else if (k.startsWith('data-')) this.dataset[camelCaseData(k)] = val;
+        }
+        getAttribute(k) {
+            if (k === 'id') return this.id || null;
+            if (k === 'class') return this.className || null;
+            return this.attributes.has(k) ? this.attributes.get(k) : null;
+        }
+
+        appendChild(child) {
+            if (!child) return child;
+            if (child.parentElement) child.parentElement.removeChild(child);
+            child.parentElement = this;
+            this.children.push(child);
+            return child;
+        }
+        append(...nodes) {
+            for (const n of nodes) {
+                if (typeof n === 'string') {
+                    const span = new MiniElement('SPAN');
+                    span.textContent = n;
+                    this.appendChild(span);
+                } else if (n) {
+                    this.appendChild(n);
+                }
+            }
+        }
+        after(node) {
+            if (!this.parentElement || !node) return;
+            if (node.parentElement) node.parentElement.removeChild(node);
+            const idx = this.parentElement.children.indexOf(this);
+            node.parentElement = this.parentElement;
+            this.parentElement.children.splice(idx + 1, 0, node);
+        }
+        replaceWith(node) {
+            if (!this.parentElement || !node) return;
+            if (node.parentElement) node.parentElement.removeChild(node);
+            const idx = this.parentElement.children.indexOf(this);
+            node.parentElement = this.parentElement;
+            this.parentElement.children.splice(idx, 1, node);
+            this.parentElement = null;
+        }
+        removeChild(child) {
+            const idx = this.children.indexOf(child);
+            if (idx !== -1) {
+                this.children.splice(idx, 1);
+                child.parentElement = null;
+            }
+        }
+        remove() {
+            if (this.parentElement) this.parentElement.removeChild(this);
+        }
+
+        addEventListener(type, fn) {
+            if (!this.listeners.has(type)) this.listeners.set(type, []);
+            this.listeners.get(type).push(fn);
+        }
+        removeEventListener(type, fn) {
+            const arr = this.listeners.get(type);
+            if (!arr) return;
+            const idx = arr.indexOf(fn);
+            if (idx !== -1) arr.splice(idx, 1);
+        }
+        dispatchEvent(evt) {
+            evt.target ??= this;
+            let cur = this;
+            while (cur) {
+                evt.currentTarget = cur;
+                const list = [...(cur.listeners.get(evt.type) || [])];
+                for (const fn of list) fn.call(cur, evt);
+                if (evt._stopped || evt.bubbles === false) break;
+                cur = cur.parentElement;
+            }
+            return !evt.defaultPrevented;
+        }
+        click() {
+            this.dispatchEvent(makeEvent('click', { bubbles: true }));
+        }
+        focus() {
+            globalThis.document.activeElement = this;
+        }
+        select() {}
+        scrollIntoView() {}
+        setRangeText(replacement, start, end) {
+            const cur = String(this.value ?? '');
+            this.value = cur.slice(0, start) + replacement + cur.slice(end);
+            this.selectionStart = start + replacement.length;
+            this.selectionEnd = this.selectionStart;
+        }
+
+        matches(selector) {
+            return matchSimpleSelector(this, selector);
+        }
+        closest(selector) {
+            let cur = this;
+            while (cur) {
+                if (cur.matches?.(selector)) return cur;
+                cur = cur.parentElement;
+            }
+            return null;
+        }
+        querySelector(selector) {
+            return this.querySelectorAll(selector)[0] || null;
+        }
+        querySelectorAll(selector) {
+            const parts = selector.split(',').map(s => s.trim()).filter(Boolean);
+            const results = [];
+            const walk = (node) => {
+                for (const ch of node.children) {
+                    if (parts.some(p => matchCompoundSelector(ch, p))) results.push(ch);
+                    walk(ch);
+                }
+            };
+            walk(this);
+            return results;
+        }
+    }
+
+    function matchCompoundSelector(el, compound) {
+        const segments = compound.trim().split(/\s+/);
+        let cur = el;
+        for (let i = segments.length - 1; i >= 0; i--) {
+            if (!cur) return false;
+            if (i === segments.length - 1) {
+                if (!matchSimpleSelector(cur, segments[i])) return false;
+                cur = cur.parentElement;
+            } else {
+                while (cur && !matchSimpleSelector(cur, segments[i])) {
+                    cur = cur.parentElement;
+                }
+                if (!cur) return false;
+                cur = cur.parentElement;
+            }
+        }
+        return true;
+    }
+
+    function matchSimpleSelector(el, sel) {
+        let rest = sel.trim();
+        if (!rest) return false;
+
+        // Tag prefix
+        const tagMatch = rest.match(/^[a-zA-Z0-9]+/);
+        if (tagMatch) {
+            if (el.tagName !== tagMatch[0].toUpperCase()) return false;
+            rest = rest.slice(tagMatch[0].length);
+        }
+
+        // Attribute selectors [attr="val"] or [attr]
+        const attrRegex = /\[([a-zA-Z0-9_-]+)(?:="([^"]*)")?\]/g;
+        let m;
+        while ((m = attrRegex.exec(rest)) !== null) {
+            const [, attr, expected] = m;
+            const actual = attr.startsWith('data-')
+                ? el.dataset[camelCaseData(attr)]
+                : el.getAttribute(attr);
+            if (expected === undefined) {
+                if (actual === undefined || actual === null) return false;
+            } else if (String(actual ?? '') !== expected) {
+                return false;
+            }
+        }
+        rest = rest.replace(attrRegex, '');
+
+        // IDs
+        const idMatches = [...rest.matchAll(/#([a-zA-Z0-9_-]+)/g)];
+        for (const im of idMatches) {
+            if (el.id !== im[1]) return false;
+        }
+        rest = rest.replace(/#[a-zA-Z0-9_-]+/g, '');
+
+        // Classes
+        const clsMatches = [...rest.matchAll(/\.([a-zA-Z0-9_-]+)/g)];
+        for (const cm of clsMatches) {
+            if (!el.classList.contains(cm[1])) return false;
+        }
+        return true;
+    }
+
+    const VOID_TAGS = new Set(['INPUT', 'IMG', 'HR', 'BR', 'META', 'LINK']);
+
+    function parseFragment(html) {
+        const root = new MiniElement('ROOT');
+        const stack = [root];
+        const tokenRe = /<!--[\s\S]*?-->|<\/([a-zA-Z0-9-]+)\s*>|<([a-zA-Z0-9-]+)([^>]*)>|([^<]+)/g;
+        let match;
+        while ((match = tokenRe.exec(html)) !== null) {
+            const [, closeTag, openTag, attrStr, textNode] = match;
+            if (closeTag) {
+                const upper = closeTag.toUpperCase();
+                while (stack.length > 1 && stack[stack.length - 1].tagName !== upper) {
+                    stack.pop();
+                }
+                if (stack.length > 1) stack.pop();
+            } else if (openTag) {
+                const el = new MiniElement(openTag);
+                const selfClose = /\/\s*$/.test(attrStr) || VOID_TAGS.has(el.tagName);
+                const attrRe = /([a-zA-Z0-9_:-]+)(?:\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'=<>`]+)))?/g;
+                let am;
+                while ((am = attrRe.exec(attrStr)) !== null) {
+                    if (am[1] === '/') continue;
+                    const name = am[1];
+                    const val = am[2] ?? am[3] ?? am[4] ?? '';
+                    el.setAttribute(name, decodeEntities(val));
+                }
+                stack[stack.length - 1].appendChild(el);
+                if (!selfClose) stack.push(el);
+            } else if (textNode) {
+                const decoded = decodeEntities(textNode);
+                const top = stack[stack.length - 1];
+                if (top.tagName === 'TEXTAREA') {
+                    top.value += decoded;
+                } else if (top.children.length === 0) {
+                    top._textContent += decoded;
+                }
+            }
+        }
+        return [...root.children];
+    }
+
+    function makeEvent(type, extra = {}) {
+        return {
+            type,
+            bubbles: true,
+            defaultPrevented: false,
+            _stopped: false,
+            preventDefault() { this.defaultPrevented = true; },
+            stopPropagation() { this._stopped = true; },
+            ...extra,
+        };
+    }
+
+    const docElement = new MiniElement('HTML');
+    const body = new MiniElement('BODY');
+    docElement.appendChild(body);
+
+    const topBar = new MiniElement('DIV');
+    topBar.id = 'top-settings-holder';
+    const extSettings = new MiniElement('DIV');
+    extSettings.id = 'extensions_settings2';
+    body.append(topBar, extSettings);
+
+    globalThis.window = globalThis;
+    globalThis.requestAnimationFrame = (cb) => setTimeout(cb, 0);
+    globalThis.document = {
+        documentElement: docElement,
+        body,
+        activeElement: body,
+        createElement: (tag) => new MiniElement(tag),
+        getElementById: (id) => docElement.querySelector(`#${id}`),
+        querySelector: (sel) => docElement.querySelector(sel),
+        querySelectorAll: (sel) => docElement.querySelectorAll(sel),
+    };
+
+    return { makeEvent, body };
+}
+
+test('manager + index lifecycle: top-bar mount/cleanup, filter-safe folder collapse, string-UID bidirectional dirty, full-text jump & STReferencePanel cursor insertion', async () => {
+    const { makeEvent } = installMiniDOM();
+
+    let folderLoads = 0;
+    const folderPayload = {
+        version: 2,
+        folders: [{ id: 'f_collapsed', name: '折叠归档', collapsed: true }],
+        assignments: { AlphaWorld: 'f_collapsed' },
+        tags: { AlphaWorld: ['主线'] },
+        uncategorizedCollapsed: false,
+    };
+
+    const worldsOnDisk = new Map([
+        [
+            'AlphaWorld',
+            {
+                name: 'AlphaWorld',
+                entries: {
+                    'uuid-str-1': {
+                        uid: 'uuid-str-1',
+                        key: ['圣剑'],
+                        comment: '湖中剑设定',
+                        content: '前缀文本—后缀文本',
+                        order: 10,
+                        position: 0,
+                        disable: false,
+                    },
+                },
+            },
+        ],
+        [
+            'BetaWorld',
+            {
+                name: 'BetaWorld',
+                entries: {
+                    '0': {
+                        uid: 0,
+                        key: ['深渊'],
+                        comment: '深渊法典',
+                        content: '隐藏着特殊代码 SECRET_CODE_7788 的禁忌章节。',
+                        order: 20,
+                        position: 0,
+                        disable: false,
+                    },
+                },
+            },
+        ],
+    ]);
+
+    globalThis.SillyTavern = {
+        getContext: () => ({
+            characters: [{ avatar: 'Arthur.png', name: '亚瑟王', data: { extensions: { world: 'AlphaWorld' } } }],
+            tags: [],
+            tagMap: {},
+            extensionSettings: {},
+            powerUserSettings: {},
+            groups: [],
+            eventSource: { on() {}, emit() {} },
+            eventTypes: {},
+            saveSettingsDebounced() {},
+        }),
+    };
+
+    const origFetch = globalThis.fetch;
+    globalThis.fetch = async (url, opts = {}) => {
+        if (String(url).startsWith('user/files/_cl_lorebook_folders.json')) {
+            folderLoads++;
+            return { ok: true, status: 200, text: async () => JSON.stringify(folderPayload) };
+        }
+        const body = opts.body ? JSON.parse(opts.body) : {};
+        if (url === 'api/worldinfo/list') {
+            return { ok: true, json: async () => [...worldsOnDisk.keys()] };
+        }
+        if (url === 'api/worldinfo/get') {
+            const w = worldsOnDisk.get(body.name);
+            return w ? { ok: true, json: async () => structuredClone(w) } : { ok: false, status: 404 };
+        }
+        if (url === 'api/worldinfo/edit') {
+            worldsOnDisk.set(body.name, structuredClone(body.data));
+            return { ok: true };
+        }
+        if (url === 'api/chats/recent') {
+            return { ok: true, json: async () => [] };
+        }
+        if (url === 'api/files/upload') {
+            const decoded = JSON.parse(Buffer.from(body.data, 'base64').toString('utf8'));
+            Object.assign(folderPayload, decoded);
+            return { ok: true, status: 200 };
+        }
+        return { ok: true, json: async () => ({}) };
+    };
+
+    // Mock cross-plugin STReferencePanel contract (#11 Contract 1)
+    let capturedRefCall = null;
+    globalThis.STReferencePanel = {
+        open(opts) {
+            capturedRefCall = opts;
+        },
+    };
+
+    try {
+        const entryMod = await import('../index.js');
+        await entryMod.onActivate();
+
+        // Top-bar icon & Extension settings mounted
+        assert.ok(document.getElementById('slm-topbar-btn'));
+        assert.ok(document.getElementById('slm-settings'));
+        assert.equal(typeof globalThis.STLorebookManager?.open, 'function');
+
+        // Open workbench -> forces fresh load of _cl_lorebook_folders.json
+        await globalThis.STLorebookManager.open();
+        assert.equal(globalThis.STLorebookManager.isOpen(), true);
+        assert.equal(folderLoads, 1);
+
+        const wb = document.getElementById('slm-workbench');
+        assert.ok(wb);
+        assert.equal(wb.classList.contains('slm-hidden'), false);
+
+        // Simulate active search filter -> selecting AlphaWorld inside collapsed folder MUST NOT mutate saved collapsed state!
+        const searchInput = wb.querySelector('#slm-world-search');
+        searchInput.value = 'Alpha';
+        searchInput.dispatchEvent(makeEvent('input'));
+        await new Promise(r => setTimeout(r, 180));
+
+        const alphaRow = wb.querySelector('[data-action="select-world"][data-world="AlphaWorld"]');
+        assert.ok(alphaRow, 'Filtered search shows AlphaWorld even inside collapsed folder');
+        alphaRow.click();
+        await new Promise(r => setTimeout(r, 30));
+
+        assert.equal(
+            folderPayload.folders[0].collapsed,
+            true,
+            'Selecting a world while search filter is active must NEVER clobber saved folder collapse state',
+        );
+
+        // Expand string-UID entry ("uuid-str-1") -> must not coerce to NaN!
+        const toggleEntryBtn = wb.querySelector('[data-action="toggle-entry"][data-uid="uuid-str-1"]');
+        assert.ok(toggleEntryBtn);
+        toggleEntryBtn.click();
+
+        const ta = wb.querySelector('textarea[data-field="content"][data-uid="uuid-str-1"]');
+        assert.ok(ta, 'String-UID entry expanded and rendered content textarea');
+        assert.equal(globalThis.STLorebookManager.isDirty(), false);
+
+        // Edit content -> dirty becomes true; revert back to original -> dirty automatically clears back to false!
+        const originalText = ta.value;
+        ta.value = '临时修改内容';
+        ta.dispatchEvent(makeEvent('input'));
+        assert.equal(globalThis.STLorebookManager.isDirty(), true);
+
+        ta.value = originalText;
+        ta.dispatchEvent(makeEvent('input'));
+        assert.equal(globalThis.STLorebookManager.isDirty(), false, 'Bidirectional dirty check clears when reverted');
+
+        // Test [📎 插入引用] button integration with STReferencePanel
+        ta.selectionStart = 5; // Right after "前缀文本—"
+        ta.selectionEnd = 5;
+        const insertRefBtn = wb.querySelector('[data-action="insert-reference"][data-uid="uuid-str-1"]');
+        assert.ok(insertRefBtn, 'Insert Reference button rendered when STReferencePanel.open exists');
+        insertRefBtn.click();
+
+        assert.ok(capturedRefCall);
+        assert.equal(capturedRefCall.tab, 'worlds');
+        assert.equal(typeof capturedRefCall.onInsert, 'function');
+
+        capturedRefCall.onInsert('<%= getwi(null, "BetaWorld") %>');
+        assert.equal(ta.value, '前缀文本—<%= getwi(null, "BetaWorld") %>后缀文本');
+        assert.equal(globalThis.STLorebookManager.isDirty(), true);
+
+        // Save AlphaWorld via Ctrl+S
+        wb.dispatchEvent(makeEvent('keydown', { key: 's', ctrlKey: true }));
+        await new Promise(r => setTimeout(r, 30));
+        assert.equal(globalThis.STLorebookManager.isDirty(), false);
+        assert.equal(
+            worldsOnDisk.get('AlphaWorld').entries['uuid-str-1'].content,
+            '前缀文本—<%= getwi(null, "BetaWorld") %>后缀文本',
+        );
+
+        // Mode A Cross-Book Full-Text Search with /regex/ + jump-hit to BetaWorld entry #0
+        const ftBtn = wb.querySelector('#slm-fulltext-toggle');
+        ftBtn.click();
+        searchInput.value = '/secret_code_\\d+/i';
+        searchInput.dispatchEvent(makeEvent('input'));
+        await new Promise(r => setTimeout(r, 220));
+
+        const hitBtn = wb.querySelector('[data-action="jump-hit"][data-world="BetaWorld"][data-uid="0"]');
+        assert.ok(hitBtn, 'Cross-book full-text regex search rendered matching entry hit under BetaWorld');
+        hitBtn.click();
+        await new Promise(r => setTimeout(r, 30));
+
+        assert.equal(wb.querySelector('#slm-world-title')?.textContent, 'BetaWorld');
+        assert.ok(
+            wb.querySelector('textarea[data-field="content"][data-uid="0"]'),
+            'Clicking full-text hit jumped to BetaWorld and auto-expanded entry #0',
+        );
+
+        // Lifecycle cleanup on onDisable() + clean re-mount on onEnable()
+        await entryMod.onDisable();
+        assert.equal(document.getElementById('slm-topbar-btn'), null);
+        assert.equal(document.getElementById('slm-settings'), null);
+        assert.equal(document.getElementById('slm-workbench'), null);
+        assert.equal(globalThis.STLorebookManager, undefined);
+
+        await entryMod.onEnable();
+        assert.ok(document.getElementById('slm-topbar-btn'));
+        assert.ok(document.getElementById('slm-settings'));
+        assert.equal(typeof globalThis.STLorebookManager?.open, 'function');
+        await entryMod.onDisable();
+    } finally {
+        globalThis.fetch = origFetch;
+        delete globalThis.STReferencePanel;
+        delete globalThis.SillyTavern;
+    }
+});
