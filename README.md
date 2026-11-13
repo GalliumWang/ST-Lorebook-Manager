@@ -7,7 +7,7 @@
 ## 核心特性
 
 ### 1. 纯原生双栏全屏工作台（零 Iframe · 零后台开销）
-- **一键直达**：提供顶栏独立书册图标（`#slm-topbar-btn`）与扩展设置入口，点击直接在酒馆顶栏下方展开全屏双栏工作台（`z-index: 2990`）。
+- **一键直达**：提供顶栏独立书册图标（`#slm-topbar-btn`）与扩展设置入口，点击直接在酒馆顶栏下方展开全屏双栏工作台（`z-index: 3010`）。
 - **零常驻负担**：未打开工作台时不扫描角色卡、不预下载世界书、不轮询后台接口；禁用扩展时完整清理所有 DOM、观察器与事件监听。
 - **桌面与移动端自适应**：桌面端支持侧栏一键折叠与拖拽调宽；窄屏 / 移动端（`<= 860px`）自动切换为「世界书列表 ⇄ 条目编辑器」单栏视图。
 
@@ -49,7 +49,7 @@
 3. 点击安装并刷新页面，顶栏即会出现书册图标 <kbd>📖</kbd>。
 
 ### 方式二：手动安装 / 发行包解压
-将本仓库克隆或将 Release 中的 `ST-Lorebook-Manager-v1.0.0.zip` 解压至：
+将本仓库克隆或将 Release 中的 `ST-Lorebook-Manager-v1.0.1.zip` 解压至：
 ```text
 SillyTavern/public/scripts/extensions/third-party/ST-Lorebook-Manager/
 ```
@@ -80,7 +80,7 @@ npm run check
 # 运行全部单元测试（Schema、文件夹存储、ST 缓存同步适配器、工作台 DOM 与跨插件联动）
 npm test
 
-# 生成标准发行压缩包 ST-Lorebook-Manager-v1.0.0.zip
+# 生成标准发行压缩包 ST-Lorebook-Manager-v1.0.1.zip
 powershell -NoProfile -ExecutionPolicy Bypass -File tools/package.ps1
 ```
 

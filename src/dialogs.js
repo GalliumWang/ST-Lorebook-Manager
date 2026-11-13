@@ -1,5 +1,5 @@
 // Sub-modals, confirmations, toasts, binding pickers, and batch dialogs for ST-Lorebook-Manager.
-// All modals use z-index: 3050, pointerdown+click backdrop guards, and scoped Escape handling
+// All modals use z-index: 3100, pointerdown+click backdrop guards, and scoped Escape handling
 // (never dispatching synthetic Escape events to document).
 
 import { esc, sanitizeWorldName } from './utils.js';
@@ -70,7 +70,7 @@ export function hasOpenSubModal() {
 }
 
 /**
- * Opens an accessible modal dialog at z-index 3050.
+ * Opens an accessible modal dialog at z-index 3100.
  * Guarded against text-selection drag-out closing (`pointerdown` + `click` must both hit backdrop).
  */
 export function openSubModal({ title, width = '520px', build }) {

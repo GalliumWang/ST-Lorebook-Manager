@@ -7,9 +7,9 @@ import { fileURLToPath } from 'node:url';
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const PROJECT_ROOT = path.resolve(__dirname, '..');
 
-test('style.css & manifest.json: strict slm-* CSS namespace, z-index contract, and lifecycle hooks', () => {
+test('style.css & manifest.json: strict slm-* CSS namespace, z-index contract, viewport sizing, and lifecycle hooks', () => {
     const manifest = JSON.parse(fs.readFileSync(path.join(PROJECT_ROOT, 'manifest.json'), 'utf8'));
-    assert.equal(manifest.version, '1.0.0');
+    assert.equal(manifest.version, '1.0.1');
     assert.deepEqual(manifest.hooks, {
         activate: 'onActivate',
         enable: 'onEnable',
@@ -18,8 +18,11 @@ test('style.css & manifest.json: strict slm-* CSS namespace, z-index contract, a
     });
 
     const css = fs.readFileSync(path.join(PROJECT_ROOT, 'style.css'), 'utf8');
-    assert.match(css, /z-index:\s*2990\b/, 'Workbench must sit at z-index 2990');
-    assert.match(css, /z-index:\s*3050\b/, 'Sub-modals must sit at z-index 3050');
+    assert.match(css, /z-index:\s*3010\b/, 'Workbench must sit at z-index 3010');
+    assert.match(css, /z-index:\s*3100\b/, 'Sub-modals must sit at z-index 3100');
+    assert.match(css, /z-index:\s*3150\b/, 'Toast stack must sit at z-index 3150');
+    assert.match(css, /width:\s*100dvw\b/, 'Workbench/modals must declare explicit 100dvw width against mobile fixed-body collapse');
+    assert.match(css, /height:\s*calc\(100dvh\s*-/, 'Workbench must declare explicit calc(100dvh - ...) height');
     assert.doesNotMatch(css, /color-mix\(/, 'Must not rely on unguarded color-mix()');
 
     // Strip comments and @keyframes blocks, unwrap @media headers, then verify every selector starts with #slm- or .slm-
@@ -389,12 +392,27 @@ function installMiniDOM() {
 
     const topBar = new MiniElement('DIV');
     topBar.id = 'top-settings-holder';
+    const extDrawer = new MiniElement('DIV');
+    extDrawer.className = 'drawer';
+    const extToggle = new MiniElement('DIV');
+    extToggle.className = 'drawer-toggle';
+    const extContent = new MiniElement('DIV');
+    extContent.id = 'rm_extensions_block';
+    extContent.className = 'drawer-content openDrawer';
     const extSettings = new MiniElement('DIV');
     extSettings.id = 'extensions_settings2';
-    body.append(topBar, extSettings);
+    extToggle.addEventListener('click', () => {
+        extContent.classList.toggle('openDrawer');
+    });
+    extContent.appendChild(extSettings);
+    extDrawer.append(extToggle, extContent);
+    topBar.appendChild(extDrawer);
+    body.append(topBar);
 
+    let escapeDispatched = false;
     globalThis.window = globalThis;
     globalThis.requestAnimationFrame = (cb) => setTimeout(cb, 0);
+    globalThis.matchMedia = (q) => ({ matches: q.includes('max-width') });
     globalThis.document = {
         documentElement: docElement,
         body,
@@ -403,13 +421,17 @@ function installMiniDOM() {
         getElementById: (id) => docElement.querySelector(`#${id}`),
         querySelector: (sel) => docElement.querySelector(sel),
         querySelectorAll: (sel) => docElement.querySelectorAll(sel),
+        dispatchEvent: (evt) => {
+            if (evt?.key === 'Escape') escapeDispatched = true;
+            return true;
+        },
     };
 
-    return { makeEvent, body };
+    return { makeEvent, body, extContent, wasEscapeDispatched: () => escapeDispatched };
 }
 
-test('manager + index lifecycle: top-bar mount/cleanup, filter-safe folder collapse, string-UID bidirectional dirty, full-text jump & STReferencePanel cursor insertion', async () => {
-    const { makeEvent } = installMiniDOM();
+test('manager + index lifecycle: top-bar mount/cleanup, host drawer auto-close, filter-safe folder collapse, string-UID bidirectional dirty, full-text jump & STReferencePanel cursor insertion', async () => {
+    const { makeEvent, extContent, wasEscapeDispatched } = installMiniDOM();
 
     let folderLoads = 0;
     const folderPayload = {
@@ -516,11 +538,15 @@ test('manager + index lifecycle: top-bar mount/cleanup, filter-safe folder colla
         assert.ok(document.getElementById('slm-topbar-btn'));
         assert.ok(document.getElementById('slm-settings'));
         assert.equal(typeof globalThis.STLorebookManager?.open, 'function');
+        assert.equal(extContent.classList.contains('openDrawer'), true);
 
-        // Open workbench -> forces fresh load of _cl_lorebook_folders.json
-        await globalThis.STLorebookManager.open();
+        // Open workbench from inside open Extensions drawer -> auto-closes host drawer WITHOUT synthetic Escape!
+        document.getElementById('slm-setting-open').click();
+        await new Promise(r => setTimeout(r, 30));
         assert.equal(globalThis.STLorebookManager.isOpen(), true);
         assert.equal(folderLoads, 1);
+        assert.equal(extContent.classList.contains('openDrawer'), false, 'Opening workbench must close open SillyTavern drawers');
+        assert.equal(wasEscapeDispatched(), false, 'Must NEVER dispatch synthetic Escape events');
 
         const wb = document.getElementById('slm-workbench');
         assert.ok(wb);
@@ -536,6 +562,13 @@ test('manager + index lifecycle: top-bar mount/cleanup, filter-safe folder colla
         assert.ok(alphaRow, 'Filtered search shows AlphaWorld even inside collapsed folder');
         alphaRow.click();
         await new Promise(r => setTimeout(r, 30));
+
+        // Mobile editor header exposes both Back-to-list and Close-workbench buttons (not hidden on mobile)
+        const mobileBackBtn = wb.querySelector('[data-action="mobile-back"]');
+        const editorCloseBtn = wb.querySelector('#slm-editor-pane [data-action="close-workbench"]');
+        assert.ok(mobileBackBtn);
+        assert.ok(editorCloseBtn);
+        assert.equal(editorCloseBtn.classList.contains('slm-desktop-only'), false, 'Editor close button must remain available on mobile');
 
         assert.equal(
             folderPayload.folders[0].collapsed,

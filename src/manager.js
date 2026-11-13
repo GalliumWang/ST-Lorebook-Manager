@@ -119,6 +119,191 @@ export function createLorebookManager({ adapter, folderStore, onOpenChange = nul
 
     // Event unsubscribers
     const unsubscribers = [];
+    let closingHostPanels = false;
+    let handlingHostDrawerOpen = false;
+    let hostDrawerObserver = null;
+    let viewportListenersAttached = false;
+
+    function isElementVisible(el) {
+        if (!el) return false;
+        if (typeof globalThis.getComputedStyle === 'function') {
+            try {
+                const st = globalThis.getComputedStyle(el);
+                return st.display !== 'none' && st.visibility !== 'hidden';
+            } catch { /* fallback below */ }
+        }
+        return el.style?.display ? el.style.display !== 'none' : false;
+    }
+
+    function syncWorkbenchViewportBounds() {
+        if (!rootEl || typeof document === 'undefined') return;
+        const winH = Number(globalThis.window?.innerHeight ?? globalThis.innerHeight ?? 0);
+        const barEl = document.getElementById('top-settings-holder') || document.getElementById('top-bar');
+        const clearOffsets = () => {
+            if (typeof rootEl.style?.removeProperty === 'function') {
+                rootEl.style.removeProperty('--slm-top-offset');
+                rootEl.style.removeProperty('--slm-bottom-offset');
+            } else {
+                rootEl.style?.setProperty?.('--slm-top-offset', '');
+                rootEl.style?.setProperty?.('--slm-bottom-offset', '');
+            }
+        };
+
+        if (!barEl || typeof barEl.getBoundingClientRect !== 'function' || !(winH > 0)) {
+            clearOffsets();
+            return;
+        }
+
+        const rect = barEl.getBoundingClientRect();
+        if (!(rect.height > 0)) {
+            clearOffsets();
+            return;
+        }
+
+        if (rect.top <= 8 && rect.bottom > 0 && rect.bottom < winH * 0.4) {
+            rootEl.style.setProperty('--slm-top-offset', `${Math.round(rect.bottom)}px`);
+            rootEl.style.setProperty('--slm-bottom-offset', '0px');
+        } else if (rect.top >= winH * 0.6 && rect.top < winH) {
+            rootEl.style.setProperty('--slm-top-offset', '0px');
+            rootEl.style.setProperty('--slm-bottom-offset', `${Math.max(0, Math.round(winH - rect.top))}px`);
+        } else {
+            clearOffsets();
+        }
+    }
+
+    const onViewportResize = () => {
+        if (isOpenFlag) syncWorkbenchViewportBounds();
+    };
+
+    function attachViewportListeners() {
+        if (viewportListenersAttached) return;
+        if (typeof globalThis.addEventListener === 'function') {
+            globalThis.addEventListener('resize', onViewportResize);
+        }
+        if (typeof globalThis.visualViewport?.addEventListener === 'function') {
+            globalThis.visualViewport.addEventListener('resize', onViewportResize);
+        }
+        viewportListenersAttached = true;
+    }
+
+    function detachViewportListeners() {
+        if (!viewportListenersAttached) return;
+        if (typeof globalThis.removeEventListener === 'function') {
+            globalThis.removeEventListener('resize', onViewportResize);
+        }
+        if (typeof globalThis.visualViewport?.removeEventListener === 'function') {
+            globalThis.visualViewport.removeEventListener('resize', onViewportResize);
+        }
+        viewportListenersAttached = false;
+    }
+
+    function closeSingleDrawerElement(panel) {
+        if (!panel) return;
+        const drawer = panel.closest?.('.drawer');
+        const toggle = drawer?.querySelector?.('.drawer-toggle') || drawer?.querySelector?.('.drawer-icon');
+        if (toggle && typeof toggle.click === 'function') {
+            toggle.click();
+        }
+        if (panel.classList?.contains('openDrawer')) {
+            panel.classList.remove('openDrawer');
+            const icon = drawer?.querySelector?.('.drawer-icon');
+            if (icon) {
+                icon.classList.remove('openIcon');
+                icon.classList.add('closedIcon');
+            }
+        }
+    }
+
+    function closeHostPanels() {
+        if (typeof document === 'undefined' || closingHostPanels) return;
+        closingHostPanels = true;
+        try {
+            const isMobileViewport = typeof globalThis.matchMedia === 'function'
+                && globalThis.matchMedia('(max-width: 1000px)').matches;
+
+            document.querySelectorAll('.drawer-content.openDrawer').forEach(panel => {
+                if (!isMobileViewport && panel.classList?.contains('pinnedOpen')) return;
+                closeSingleDrawerElement(panel);
+            });
+
+            document.querySelectorAll(
+                '#top-bar .openDrawer.interactable, #top-settings-holder .openDrawer.interactable, #top-bar .menu_button.openDrawer, #top-settings-holder .menu_button.openDrawer',
+            ).forEach(el => {
+                if (el.id === 'slm-topbar-btn' || el.closest?.('#slm-topbar-btn')) return;
+                if (!isMobileViewport && el.classList?.contains('drawerPinnedOpen')) return;
+                if (typeof el.click === 'function') el.click();
+                if (el.classList?.contains('openDrawer')) el.classList.remove('openDrawer');
+            });
+
+            const charPopup = document.getElementById('character_popup');
+            if (isElementVisible(charPopup)) {
+                document.getElementById('character_cross')?.click?.();
+            }
+
+            if (isMobileViewport) {
+                const floatingSelectors = [
+                    ['#floatingPrompt', '#ANClose'],
+                    ['#cfgConfig', '#CFGClose'],
+                    ['#logprobsViewer', '#logprobsViewerClose'],
+                ];
+                for (const [panelSel, closeSel] of floatingSelectors) {
+                    const el = document.querySelector(panelSel);
+                    if (isElementVisible(el)) {
+                        document.querySelector(closeSel)?.click?.();
+                    }
+                }
+                document.querySelectorAll('#movingDivs > div').forEach(div => {
+                    if (isElementVisible(div)) {
+                        div.querySelector?.('.floating_panel_close, .dragClose')?.click?.();
+                    }
+                });
+            }
+        } finally {
+            closingHostPanels = false;
+        }
+    }
+
+    function ensureHostDrawerObserver() {
+        if (hostDrawerObserver || typeof MutationObserver !== 'function' || typeof document === 'undefined' || !document.body) {
+            return;
+        }
+        hostDrawerObserver = new MutationObserver(mutations => {
+            if (!isOpenFlag || closingHostPanels || handlingHostDrawerOpen) return;
+            for (const m of mutations) {
+                const t = m.target;
+                if (!t?.classList?.contains('openDrawer')) continue;
+                if (t.id === 'slm-topbar-btn' || t.closest?.('#slm-topbar-btn') || t.closest?.('#slm-workbench')) continue;
+                if (!t.classList.contains('drawer-content') && !t.id) continue;
+
+                handlingHostDrawerOpen = true;
+                (async () => {
+                    try {
+                        if (!isDirty()) {
+                            await close({ force: true });
+                        } else {
+                            const closed = await close();
+                            if (!closed) {
+                                closingHostPanels = true;
+                                try {
+                                    closeSingleDrawerElement(t);
+                                } finally {
+                                    closingHostPanels = false;
+                                }
+                            }
+                        }
+                    } finally {
+                        handlingHostDrawerOpen = false;
+                    }
+                })();
+                return;
+            }
+        });
+        hostDrawerObserver.observe(document.body, {
+            subtree: true,
+            attributes: true,
+            attributeFilter: ['class'],
+        });
+    }
 
     function topSnapshotOf(worldObj) {
         if (!worldObj || typeof worldObj !== 'object') return '{}';
@@ -1527,7 +1712,7 @@ export function createLorebookManager({ adapter, folderStore, onOpenChange = nul
                                 <button type="button" class="slm-dropdown-item slm-danger-text" data-action="delete-world"><i class="fa-solid fa-trash"></i> 删除世界书</button>
                             </div>
                         </div>
-                        <button type="button" class="slm-icon-btn slm-desktop-only" data-action="close-workbench" title="关闭世界书工作台" aria-label="关闭">
+                        <button type="button" class="slm-icon-btn" data-action="close-workbench" title="关闭世界书工作台" aria-label="关闭">
                             <i class="fa-solid fa-xmark"></i>
                         </button>
                     </div>
@@ -3146,7 +3331,11 @@ export function createLorebookManager({ adapter, folderStore, onOpenChange = nul
 
     async function open(options = {}) {
         if (disposed) return;
+        closeHostPanels();
         ensureWorkbenchDOM();
+        attachViewportListeners();
+        ensureHostDrawerObserver();
+        syncWorkbenchViewportBounds();
         isOpenFlag = true;
         rootEl.classList.remove('slm-hidden');
         onOpenChange?.(true);
@@ -3233,6 +3422,11 @@ export function createLorebookManager({ adapter, folderStore, onOpenChange = nul
         debouncedSidebarSearch.cancel();
         debouncedEntrySearch.cancel();
         debouncedTokenRefresh.cancel();
+        detachViewportListeners();
+        if (hostDrawerObserver) {
+            hostDrawerObserver.disconnect();
+            hostDrawerObserver = null;
+        }
         for (const unsub of unsubscribers.splice(0)) {
             try { unsub(); } catch { /* ignore */ }
         }

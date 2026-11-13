@@ -1,6 +1,6 @@
-/* ST-Lorebook-Manager v1.0.0 — Pure Native Scoped Stylesheet
+/* ST-Lorebook-Manager v1.0.1 — Pure Native Scoped Stylesheet
  * 100% `slm-*` namespace isolation; zero global element/SillyTavern style pollution.
- * Z-index contract: Workbench = 2990, Sub-modals = 3050, Toasts = 3100 (< ST-Reference-Panel floating 3200).
+ * Z-index contract: Workbench = 3010, Sub-modals = 3100, Toasts = 3150 (< ST-Reference-Panel floating 3200).
  */
 
 /* ==========================================
@@ -128,12 +128,16 @@
    ========================================== */
 
 #slm-workbench.slm-workbench {
+    --slm-effective-top: var(--slm-top-offset, var(--topBarBlockSize, 37px));
+    --slm-effective-bottom: var(--slm-bottom-offset, 0px);
     position: fixed;
-    top: var(--topBarBlockSize, 37px);
+    top: var(--slm-effective-top);
     left: 0;
-    right: 0;
-    bottom: 0;
-    z-index: 2990;
+    width: 100vw;
+    width: 100dvw;
+    height: calc(100vh - var(--slm-effective-top) - var(--slm-effective-bottom));
+    height: calc(100dvh - var(--slm-effective-top) - var(--slm-effective-bottom));
+    z-index: 3010;
     display: flex;
     overflow: hidden;
     background: var(--slm-bg-base);
@@ -1828,24 +1832,31 @@
 }
 
 /* ==========================================
-   Sub-Modals (z-index: 3050) & Binding Pickers
+   Sub-Modals (z-index: 3100) & Binding Pickers
    ========================================== */
 
 .slm-modal-backdrop {
     position: fixed;
-    inset: 0;
-    z-index: 3050;
+    top: 0;
+    left: 0;
+    width: 100vw;
+    width: 100dvw;
+    height: 100vh;
+    height: 100dvh;
+    z-index: 3100;
     display: flex;
     align-items: center;
     justify-content: center;
     padding: 16px;
+    padding-bottom: calc(16px + env(safe-area-inset-bottom, 0px));
     background: rgba(6, 8, 13, 0.72);
     backdrop-filter: blur(3px);
 }
 
 .slm-modal-panel {
     width: 100%;
-    max-height: calc(100vh - 40px);
+    max-height: calc(100vh - 32px);
+    max-height: calc(100dvh - 32px);
     display: flex;
     flex-direction: column;
     border-radius: var(--slm-radius-lg);
@@ -2139,23 +2150,31 @@
 }
 
 /* ==========================================
-   Toast Notifications (z-index: 3100)
+   Toast Notifications (z-index: 3150)
    ========================================== */
 
 .slm-toast-stack {
     position: fixed;
-    right: 18px;
-    bottom: 18px;
-    z-index: 3100;
+    top: 0;
+    left: 0;
+    width: 100vw;
+    width: 100dvw;
+    height: 100vh;
+    height: 100dvh;
+    padding: 18px;
+    padding-bottom: calc(18px + env(safe-area-inset-bottom, 0px));
+    z-index: 3150;
     display: flex;
     flex-direction: column;
+    align-items: flex-end;
+    justify-content: flex-end;
     gap: 8px;
     pointer-events: none;
-    max-width: min(420px, calc(100vw - 32px));
 }
 
 .slm-toast {
     pointer-events: auto;
+    max-width: min(420px, calc(100vw - 36px));
     display: flex;
     align-items: center;
     gap: 9px;
@@ -2194,24 +2213,45 @@
         display: inline-flex;
     }
 
-    #slm-workbench .slm-sidebar {
+    #slm-workbench:not(.slm-mobile-editing) .slm-sidebar {
+        display: flex !important;
         width: 100% !important;
         max-width: none !important;
         min-width: 0;
+        height: 100%;
         border-right: none;
     }
 
     #slm-workbench:not(.slm-mobile-editing) .slm-editor-pane {
-        display: none;
+        display: none !important;
     }
 
     #slm-workbench.slm-mobile-editing .slm-sidebar {
-        display: none;
+        display: none !important;
     }
 
     #slm-workbench.slm-mobile-editing .slm-editor-pane {
-        display: flex;
+        display: flex !important;
         width: 100%;
+        height: 100%;
+    }
+
+    #slm-workbench .slm-world-title {
+        max-width: calc(100vw - 190px);
+    }
+
+    #slm-workbench .slm-bind-bar {
+        width: 100%;
+        order: 3;
+        overflow-x: auto;
+        flex-wrap: nowrap;
+        padding-bottom: 2px;
+    }
+
+    #slm-workbench .slm-world-list,
+    #slm-workbench .slm-entries-scroll {
+        overscroll-behavior: contain;
+        padding-bottom: calc(24px + env(safe-area-inset-bottom, 0px));
     }
 
     .slm-world-ops {
