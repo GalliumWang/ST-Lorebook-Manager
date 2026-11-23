@@ -11,8 +11,10 @@ import {
     ROLE_OPTIONS,
     TRIGGER_OPTIONS,
     TRISTATE_OPTIONS,
+    allocateNextDisplayIndex,
     allocateNextUid,
     applyBatchPatchToEntries,
+    compareEntriesCustom,
     compileSearchMatcher,
     entryMatchesSearch,
     extractImportedWorld,
@@ -20,6 +22,7 @@ import {
     newEntry,
     normalizeCharacterFilter,
     normalizeWorldData,
+    reorderEntriesCustom,
     transferEntriesBetweenWorlds,
 } from './schema.js';
 import {
@@ -108,14 +111,18 @@ export function createLorebookManager({ adapter, folderStore, onOpenChange = nul
     let dirty = false;
 
     // Entries view state
+    const VALID_ENTRY_SORTS = new Set(['custom', 'order', 'uid', 'title', 'position', 'tokens']);
     let entrySearch = '';
-    let entrySort = 'order';
+    const initialSortPref = adapter.getSettings?.()?.entrySort;
+    let entrySort = VALID_ENTRY_SORTS.has(initialSortPref) ? initialSortPref : 'order';
     const expandedUids = new Set();
     const advancedUids = new Set();
     const selectedEntryKeys = new Set();
     let lastClickedEntryKey = null;
     const entryTokenMap = new Map(); // keyStr -> token count
     let tokenCalcSeq = 0;
+    let activeEntryDrag = null;
+    let pendingLiveNativeWorld = '';
 
     // Event unsubscribers
     const unsubscribers = [];
@@ -1183,6 +1190,8 @@ export function createLorebookManager({ adapter, folderStore, onOpenChange = nul
 
         pairs.sort(([ka, a], [kb, b]) => {
             switch (entrySort) {
+                case 'custom':
+                    return compareEntriesCustom([ka, a], [kb, b]);
                 case 'uid': {
                     const na = Number(ka), nb = Number(kb);
                     if (Number.isFinite(na) && Number.isFinite(nb)) return na - nb;
@@ -1525,8 +1534,10 @@ export function createLorebookManager({ adapter, folderStore, onOpenChange = nul
 
         const hasFilters = (Array.isArray(e.triggers) && e.triggers.length > 0)
             || (e.characterFilter && ((e.characterFilter.names?.length || 0) + (e.characterFilter.tags?.length || 0) > 0));
+        const isCustomSort = entrySort === 'custom';
 
         return `
+            ${isCustomSort ? `<span class="slm-drag-handle" data-drag-handle="${esc(keyStr)}" title="按住上下拖拽调整顺序（勾选多条可成组移动）" aria-label="拖拽排序手柄"><i class="fa-solid fa-grip-vertical"></i></span>` : ''}
             <label class="slm-entry-sel" title="勾选条目（支持 Shift 连选）">
                 <input type="checkbox" data-action="select-entry" data-uid="${esc(keyStr)}" ${checked ? 'checked' : ''}>
             </label>
@@ -1545,6 +1556,9 @@ export function createLorebookManager({ adapter, folderStore, onOpenChange = nul
                 <i class="fa-solid fa-chevron-${expanded ? 'up' : 'down'} slm-entry-chev"></i>
             </button>
             <div class="slm-entry-ops">
+                ${isCustomSort ? `
+                <button type="button" class="slm-row-op slm-move-op" data-action="move-entry-up" data-uid="${esc(keyStr)}" title="上移一位（按住 Shift 点击移至顶部）"><i class="fa-solid fa-arrow-up"></i></button>
+                <button type="button" class="slm-row-op slm-move-op" data-action="move-entry-down" data-uid="${esc(keyStr)}" title="下移一位（按住 Shift 点击移至底部）"><i class="fa-solid fa-arrow-down"></i></button>` : ''}
                 <button type="button" class="slm-row-op" data-action="duplicate-entry" data-uid="${esc(keyStr)}" title="复制此条目"><i class="fa-solid fa-clone"></i></button>
                 <button type="button" class="slm-row-op slm-danger-hover" data-action="delete-entry" data-uid="${esc(keyStr)}" title="删除此条目"><i class="fa-solid fa-trash"></i></button>
             </div>`;
@@ -1733,6 +1747,7 @@ export function createLorebookManager({ adapter, folderStore, onOpenChange = nul
                     <input type="search" id="slm-entry-search" class="slm-search-input" value="${esc(entrySearch)}" placeholder="搜索条目（标题 / 关键词 / 正文，支持 /正则/）…" autocomplete="off">
                 </div>
                 <select id="slm-entry-sort" class="slm-select slm-select-sm" aria-label="条目排序">
+                    <option value="custom"${entrySort === 'custom' ? ' selected' : ''}>自定义顺序 (可拖拽)</option>
                     <option value="order"${entrySort === 'order' ? ' selected' : ''}>按插入顺序 (Order)</option>
                     <option value="uid"${entrySort === 'uid' ? ' selected' : ''}>按 UID 序号</option>
                     <option value="title"${entrySort === 'title' ? ' selected' : ''}>按标题 A → Z</option>
@@ -1796,7 +1811,7 @@ export function createLorebookManager({ adapter, folderStore, onOpenChange = nul
         });
     }
 
-    async function selectWorld(fileId, { focusUid = null, skipUnsavedCheck = false } = {}) {
+    async function selectWorld(fileId, { focusUid = null, skipUnsavedCheck = false, preferLiveNativeEditor = false } = {}) {
         if (!fileId) return false;
 
         if (fileId === currentWorld && workingWorld) {
@@ -1811,8 +1826,14 @@ export function createLorebookManager({ adapter, folderStore, onOpenChange = nul
             return false;
         }
 
+        cleanupEntryDrag();
+        const useLiveNative = Boolean(preferLiveNativeEditor || (pendingLiveNativeWorld && pendingLiveNativeWorld === fileId));
+        if (useLiveNative && pendingLiveNativeWorld === fileId) {
+            pendingLiveNativeWorld = '';
+        }
+
         const seq = ++selectSeq;
-        const rawData = await adapter.getWorldData(fileId);
+        const rawData = await adapter.getWorldData(fileId, { preferLiveNativeEditor: useLiveNative });
         if (seq !== selectSeq) return false; // Superseded by a newer selection
 
         if (!rawData) {
@@ -2227,11 +2248,104 @@ export function createLorebookManager({ adapter, folderStore, onOpenChange = nul
     // Entry Mutations & Surgical DOM Updates
     // ==========================================
 
+    function cleanupEntryDrag() {
+        if (!activeEntryDrag) return;
+        const st = activeEntryDrag;
+        activeEntryDrag = null;
+        if (st.rafId !== null && typeof globalThis.cancelAnimationFrame === 'function') {
+            globalThis.cancelAnimationFrame(st.rafId);
+        }
+        if (st.pane && st.pointerId !== undefined) {
+            try { st.pane.releasePointerCapture?.(st.pointerId); } catch { /* ignore */ }
+        }
+        st.pane?.removeEventListener('pointermove', st.onMove);
+        st.pane?.removeEventListener('pointerup', st.onUp);
+        st.pane?.removeEventListener('pointercancel', st.onCancel);
+        const wrap = rootEl?.querySelector('#slm-entries');
+        wrap?.classList.remove('slm-dragging-active');
+        wrap?.querySelectorAll('.slm-card-dragging, .slm-drop-before, .slm-drop-after').forEach(el => {
+            el.classList.remove('slm-card-dragging', 'slm-drop-before', 'slm-drop-after');
+        });
+    }
+
+    function commitCustomOrder(nextVisibleKeys, { focusKey = null } = {}) {
+        if (!workingWorld?.entries || entrySort !== 'custom') return false;
+        const { changed } = reorderEntriesCustom(workingWorld.entries, nextVisibleKeys);
+        if (!changed) return false;
+        recomputeAllDirty();
+
+        const wrap = rootEl?.querySelector('#slm-entries');
+        if (wrap) {
+            const orderedKeys = sortedFilteredEntries().map(([k]) => k);
+            const cards = [...wrap.querySelectorAll('.slm-entry-card')];
+            const cardByKey = new Map(cards.map(c => [c.dataset.uid, c]));
+            if (cards.length === orderedKeys.length && orderedKeys.every(k => cardByKey.has(k))) {
+                for (const k of orderedKeys) {
+                    wrap.appendChild(cardByKey.get(k));
+                }
+            } else {
+                renderEntriesList();
+            }
+            if (focusKey) {
+                const targetCard = cardByKey.get(focusKey) || findByUid(wrap, '.slm-entry-card', focusKey);
+                targetCard?.scrollIntoView?.({ behavior: 'smooth', block: 'nearest' });
+            }
+        }
+        renderBatchBar();
+        return true;
+    }
+
+    function stepMoveCustomEntry(keyStr, direction, toBoundary = false) {
+        if (!workingWorld?.entries || entrySort !== 'custom') return false;
+        const visibleKeys = sortedFilteredEntries().map(([k]) => k);
+        if (visibleKeys.length < 2 || !visibleKeys.includes(keyStr)) return false;
+
+        const movingSet = selectedEntryKeys.has(keyStr) && selectedEntryKeys.size > 1
+            ? new Set(visibleKeys.filter(k => selectedEntryKeys.has(k)))
+            : new Set([keyStr]);
+        if (!movingSet.size || movingSet.size === visibleKeys.length) return false;
+
+        const movingKeys = visibleKeys.filter(k => movingSet.has(k));
+        const restKeys = visibleKeys.filter(k => !movingSet.has(k));
+
+        let insertAt;
+        if (direction < 0) {
+            if (toBoundary) {
+                insertAt = 0;
+            } else {
+                const firstMovingIdx = visibleKeys.indexOf(movingKeys[0]);
+                let nonMovingBefore = 0;
+                for (let i = 0; i < firstMovingIdx; i++) {
+                    if (!movingSet.has(visibleKeys[i])) nonMovingBefore++;
+                }
+                insertAt = Math.max(0, nonMovingBefore - 1);
+            }
+        } else {
+            if (toBoundary) {
+                insertAt = restKeys.length;
+            } else {
+                const lastMovingIdx = visibleKeys.indexOf(movingKeys[movingKeys.length - 1]);
+                let nonMovingBefore = 0;
+                for (let i = 0; i <= lastMovingIdx; i++) {
+                    if (!movingSet.has(visibleKeys[i])) nonMovingBefore++;
+                }
+                insertAt = Math.min(restKeys.length, nonMovingBefore + 1);
+            }
+        }
+
+        const nextVisibleKeys = [
+            ...restKeys.slice(0, insertAt),
+            ...movingKeys,
+            ...restKeys.slice(insertAt),
+        ];
+        return commitCustomOrder(nextVisibleKeys, { focusKey: keyStr });
+    }
+
     function addNewEntry() {
         if (!workingWorld) return;
         const uid = allocateNextUid(workingWorld.entries);
         const keyStr = String(uid);
-        const entry = newEntry(uid, uid);
+        const entry = newEntry(uid, allocateNextDisplayIndex(workingWorld.entries));
         workingWorld.entries[keyStr] = entry;
         expandedUids.add(keyStr);
         entryTokenMap.set(keyStr, 0);
@@ -2255,16 +2369,35 @@ export function createLorebookManager({ adapter, folderStore, onOpenChange = nul
     function duplicateSingleEntry(keyStr) {
         const src = workingWorld?.entries?.[keyStr];
         if (!src) return;
+        const orderedBefore = Object.entries(workingWorld.entries)
+            .filter(([, e]) => e && typeof e === 'object')
+            .sort(compareEntriesCustom);
+        const srcPos = orderedBefore.findIndex(([k]) => k === keyStr);
+
         const newUid = allocateNextUid(workingWorld.entries);
         const newKey = String(newUid);
         const clone = deepClone(src);
         clone.uid = newUid;
-        clone.displayIndex = newUid;
         clone.comment = `${clone.comment || '未命名条目'} (副本)`;
-        workingWorld.entries[newKey] = clone;
+
+        if (srcPos !== -1) {
+            const nextOrdered = [
+                ...orderedBefore.slice(0, srcPos + 1).map(([k]) => k),
+                newKey,
+                ...orderedBefore.slice(srcPos + 1).map(([k]) => k),
+            ];
+            workingWorld.entries[newKey] = clone;
+            nextOrdered.forEach((k, idx) => {
+                if (workingWorld.entries[k]) workingWorld.entries[k].displayIndex = idx;
+            });
+        } else {
+            clone.displayIndex = allocateNextDisplayIndex(workingWorld.entries);
+            workingWorld.entries[newKey] = clone;
+        }
+
         expandedUids.add(newKey);
         entryTokenMap.set(newKey, entryTokenMap.get(keyStr) ?? estimateTokens(clone.content));
-        checkEntryDirty(newKey);
+        recomputeAllDirty();
         paintEditorHeaderMeta();
 
         const wrap = rootEl?.querySelector('#slm-entries');
@@ -2273,7 +2406,11 @@ export function createLorebookManager({ adapter, folderStore, onOpenChange = nul
             const temp = document.createElement('div');
             temp.innerHTML = renderEntryCardHtml(newKey, clone).trim();
             const freshCard = temp.firstElementChild;
-            srcCard.insertAdjacentElement('afterend', freshCard);
+            if (typeof srcCard.after === 'function') {
+                srcCard.after(freshCard);
+            } else {
+                srcCard.insertAdjacentElement?.('afterend', freshCard);
+            }
             autoGrowTextarea(freshCard.querySelector('textarea[data-field="content"]'));
             freshCard.scrollIntoView({ behavior: 'smooth', block: 'center' });
         } else {
@@ -2812,10 +2949,155 @@ export function createLorebookManager({ adapter, folderStore, onOpenChange = nul
             }
         });
 
+        editorPane?.addEventListener('pointerdown', e => {
+            const handle = e.target?.closest?.('[data-drag-handle]');
+            if (!handle || entrySort !== 'custom' || (e.button !== undefined && e.button !== 0)) return;
+            const dragKey = handle.dataset.dragHandle;
+            if (!dragKey || !workingWorld?.entries) return;
+
+            const visibleKeys = sortedFilteredEntries().map(([k]) => k);
+            if (visibleKeys.length < 2 || !visibleKeys.includes(dragKey)) return;
+
+            const movingSet = selectedEntryKeys.has(dragKey) && selectedEntryKeys.size > 1
+                ? new Set(visibleKeys.filter(k => selectedEntryKeys.has(k)))
+                : new Set([dragKey]);
+            const movingKeys = visibleKeys.filter(k => movingSet.has(k));
+            const restKeys = visibleKeys.filter(k => !movingSet.has(k));
+            if (!movingKeys.length || !restKeys.length) return;
+
+            const wrap = rootEl?.querySelector('#slm-entries');
+            if (!wrap) return;
+
+            e.preventDefault();
+            cleanupEntryDrag();
+
+            wrap.classList.add('slm-dragging-active');
+            for (const k of movingKeys) {
+                findByUid(wrap, '.slm-entry-card', k)?.classList.add('slm-card-dragging');
+            }
+
+            const restCards = [...wrap.querySelectorAll('.slm-entry-card')]
+                .filter(c => !movingSet.has(c.dataset.uid));
+
+            const st = {
+                pane: editorPane,
+                pointerId: e.pointerId,
+                startY: Number(e.clientY) || 0,
+                lastY: Number(e.clientY) || 0,
+                moved: false,
+                dropTarget: null,
+                scrollDelta: 0,
+                rafId: null,
+                onMove: null,
+                onUp: null,
+                onCancel: null,
+            };
+
+            const updateDropTarget = (clientY) => {
+                if (st.dropTarget?.card) {
+                    st.dropTarget.card.classList.remove('slm-drop-before', 'slm-drop-after');
+                }
+                let nextTarget = null;
+                for (const card of restCards) {
+                    const rect = typeof card.getBoundingClientRect === 'function'
+                        ? card.getBoundingClientRect()
+                        : null;
+                    if (rect && rect.height > 0) {
+                        if (clientY < rect.top + rect.height / 2) {
+                            nextTarget = { key: card.dataset.uid, pos: 'before', card };
+                            break;
+                        }
+                    }
+                }
+                if (!nextTarget && restCards.length > 0) {
+                    const last = restCards[restCards.length - 1];
+                    nextTarget = { key: last.dataset.uid, pos: 'after', card: last };
+                }
+                st.dropTarget = nextTarget;
+                if (nextTarget?.card) {
+                    nextTarget.card.classList.add(nextTarget.pos === 'before' ? 'slm-drop-before' : 'slm-drop-after');
+                }
+            };
+
+            const stepAutoScroll = () => {
+                if (activeEntryDrag !== st) return;
+                st.rafId = null;
+                if (!st.scrollDelta) return;
+                const scrollEl = rootEl?.querySelector('#slm-entries-scroll');
+                if (scrollEl && typeof scrollEl.scrollTop === 'number') {
+                    scrollEl.scrollTop += st.scrollDelta;
+                    updateDropTarget(st.lastY);
+                }
+                if (typeof globalThis.requestAnimationFrame === 'function') {
+                    st.rafId = globalThis.requestAnimationFrame(stepAutoScroll);
+                }
+            };
+
+            st.onMove = (ev) => {
+                if (st.pointerId !== undefined && ev.pointerId !== undefined && ev.pointerId !== st.pointerId) return;
+                const y = Number(ev.clientY) || 0;
+                st.lastY = y;
+                if (!st.moved && Math.abs(y - st.startY) >= 2) {
+                    st.moved = true;
+                }
+                updateDropTarget(y);
+
+                const scrollEl = rootEl?.querySelector('#slm-entries-scroll');
+                const sRect = typeof scrollEl?.getBoundingClientRect === 'function'
+                    ? scrollEl.getBoundingClientRect()
+                    : null;
+                const edgeZone = 56;
+                if (sRect && sRect.height > edgeZone * 2) {
+                    if (y < sRect.top + edgeZone) {
+                        const ratio = Math.min(1, (sRect.top + edgeZone - y) / edgeZone);
+                        st.scrollDelta = -Math.max(3, Math.round(ratio * 14));
+                    } else if (y > sRect.bottom - edgeZone) {
+                        const ratio = Math.min(1, (y - (sRect.bottom - edgeZone)) / edgeZone);
+                        st.scrollDelta = Math.max(3, Math.round(ratio * 14));
+                    } else {
+                        st.scrollDelta = 0;
+                    }
+                    if (st.scrollDelta !== 0 && st.rafId === null && typeof globalThis.requestAnimationFrame === 'function') {
+                        st.rafId = globalThis.requestAnimationFrame(stepAutoScroll);
+                    }
+                }
+            };
+
+            st.onUp = (ev) => {
+                if (st.pointerId !== undefined && ev.pointerId !== undefined && ev.pointerId !== st.pointerId) return;
+                const finalTarget = st.dropTarget;
+                const didMove = st.moved;
+                cleanupEntryDrag();
+                if (!didMove || !finalTarget) return;
+                const idx = restKeys.indexOf(finalTarget.key);
+                if (idx === -1) return;
+                const insertAt = finalTarget.pos === 'before' ? idx : idx + 1;
+                const nextVisibleKeys = [
+                    ...restKeys.slice(0, insertAt),
+                    ...movingKeys,
+                    ...restKeys.slice(insertAt),
+                ];
+                commitCustomOrder(nextVisibleKeys, { focusKey: dragKey });
+            };
+
+            st.onCancel = (ev) => {
+                if (st.pointerId !== undefined && ev.pointerId !== undefined && ev.pointerId !== st.pointerId) return;
+                cleanupEntryDrag();
+            };
+
+            activeEntryDrag = st;
+            try { editorPane.setPointerCapture?.(e.pointerId); } catch { /* ignore */ }
+            editorPane.addEventListener('pointermove', st.onMove);
+            editorPane.addEventListener('pointerup', st.onUp);
+            editorPane.addEventListener('pointercancel', st.onCancel);
+        });
+
         editorPane?.addEventListener('change', e => {
             const t = e.target;
             if (t.id === 'slm-entry-sort') {
-                entrySort = t.value;
+                cleanupEntryDrag();
+                entrySort = VALID_ENTRY_SORTS.has(t.value) ? t.value : 'order';
+                adapter.updateSettings?.({ entrySort });
                 renderEntriesList();
                 return;
             }
@@ -3268,6 +3550,12 @@ export function createLorebookManager({ adapter, folderStore, onOpenChange = nul
             case 'insert-reference':
                 handleInsertReference(btn.dataset.uid);
                 break;
+            case 'move-entry-up':
+                stepMoveCustomEntry(btn.dataset.uid, -1, Boolean(e.shiftKey));
+                break;
+            case 'move-entry-down':
+                stepMoveCustomEntry(btn.dataset.uid, 1, Boolean(e.shiftKey));
+                break;
             case 'duplicate-entry':
                 duplicateSingleEntry(btn.dataset.uid);
                 break;
@@ -3331,6 +3619,12 @@ export function createLorebookManager({ adapter, folderStore, onOpenChange = nul
 
     async function open(options = {}) {
         if (disposed) return;
+        const nativeBeforeClose = adapter.getNativeEditorState?.() || { worldName: '', drawerOpen: false };
+        pendingLiveNativeWorld = nativeBeforeClose.drawerOpen ? (nativeBeforeClose.worldName || '') : '';
+        const savedSort = adapter.getSettings?.()?.entrySort;
+        if (VALID_ENTRY_SORTS.has(savedSort)) {
+            entrySort = savedSort;
+        }
         closeHostPanels();
         ensureWorkbenchDOM();
         attachViewportListeners();
@@ -3346,7 +3640,10 @@ export function createLorebookManager({ adapter, folderStore, onOpenChange = nul
 
         const targetWorld = typeof options.world === 'string' ? options.world : null;
         if (targetWorld && worldsList.some(w => w.file_id === targetWorld)) {
-            await selectWorld(targetWorld, { focusUid: options.uid });
+            await selectWorld(targetWorld, {
+                focusUid: options.uid,
+                preferLiveNativeEditor: Boolean(pendingLiveNativeWorld && pendingLiveNativeWorld === targetWorld),
+            });
         } else if (currentWorld && workingWorld) {
             paintEditorHeaderMeta();
         } else {
@@ -3360,10 +3657,12 @@ export function createLorebookManager({ adapter, folderStore, onOpenChange = nul
             return false;
         }
 
+        cleanupEntryDrag();
         disposeAllDialogs();
         isOpenFlag = false;
         ++backfillToken;
         ++fullTextRunId;
+        pendingLiveNativeWorld = '';
         rootEl?.classList.add('slm-hidden');
 
         // Release large buffers while closed
@@ -3388,13 +3687,39 @@ export function createLorebookManager({ adapter, folderStore, onOpenChange = nul
 
     function bindExternalSyncEvents() {
         unsubscribers.push(
-            adapter.onEvent('WORLDINFO_UPDATED', (worldName) => {
+            adapter.onEvent('WORLDINFO_UPDATED', async (worldName, eventData) => {
+                if (adapter.isSelfEmittingWorldUpdate?.()) return;
                 if (worldName) fullTextWorldCache.delete(worldName);
-                if (isOpenFlag) {
-                    rebuildRelationships().then(() => {
-                        renderWorldList();
-                        paintEditorHeaderMeta();
-                    });
+                if (!isOpenFlag) return;
+
+                await rebuildRelationships();
+                renderWorldList();
+                paintEditorHeaderMeta();
+
+                // Real-time hot-sync when SillyTavern's built-in editor (or external macro) updates the open clean book
+                if (worldName && worldName === currentWorld && workingWorld && !dirty) {
+                    const seq = selectSeq;
+                    const freshRaw = (eventData && typeof eventData === 'object' && !Array.isArray(eventData) && eventData.entries)
+                        ? deepClone(eventData)
+                        : await adapter.getWorldData(worldName);
+                    if (!freshRaw || !isOpenFlag || currentWorld !== worldName || dirty || seq !== selectSeq) return;
+
+                    cleanupEntryDrag();
+                    diskSnapshot = JSON.stringify(freshRaw);
+                    workingWorld = normalizeWorldData(freshRaw);
+                    fullTextWorldCache.set(worldName, deepClone(workingWorld));
+                    resetSnapshotsFromWorking();
+
+                    const validKeys = new Set(Object.keys(workingWorld.entries || {}));
+                    for (const setRef of [expandedUids, advancedUids, selectedEntryKeys]) {
+                        for (const k of [...setRef]) {
+                            if (!validKeys.has(k)) setRef.delete(k);
+                        }
+                    }
+                    entryTokenMap.clear();
+                    paintEditorHeaderMeta();
+                    renderEntriesList();
+                    refreshWorldTokenSummaryAsync();
                 }
             }),
             adapter.onEvent('CHARACTER_EDITED', () => {
@@ -3419,6 +3744,7 @@ export function createLorebookManager({ adapter, folderStore, onOpenChange = nul
         ++backfillToken;
         ++fullTextRunId;
         ++chatIndexToken;
+        cleanupEntryDrag();
         debouncedSidebarSearch.cancel();
         debouncedEntrySearch.cancel();
         debouncedTokenRefresh.cancel();

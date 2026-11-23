@@ -252,3 +252,103 @@ test('adapter: setChatBoundWorld locks active open chat & guards against concurr
     assert.equal(await adapter.countTokens('abcd'), 8);
     assert.equal(await adapter.countTokens(''), 0);
 });
+
+test('adapter: custom order bidirectional sync refreshes open ST World Editor, reads live native debounce state & isolates entrySort setting', async () => {
+    const worldInfoCache = new Map();
+    const showEditorCalls = [];
+    const diskWorlds = new Map([
+        [
+            'SyncBook',
+            {
+                name: 'SyncBook',
+                entries: {
+                    '0': { ...newEntry(0, 0), comment: 'First' },
+                    '1': { ...newEntry(1, 1), comment: 'Second' },
+                },
+            },
+        ],
+    ]);
+
+    // Simulate ST native World Info cache holding freshly-dragged displayIndex before 1s disk debounce fires
+    worldInfoCache.set('SyncBook', {
+        name: 'SyncBook',
+        entries: {
+            '0': { ...newEntry(0, 1), comment: 'First' },
+            '1': { ...newEntry(1, 0), comment: 'Second' },
+        },
+    });
+
+    const fakeWorldModule = {
+        worldInfoCache,
+        async showWorldEditor(name) {
+            showEditorCalls.push(name);
+        },
+    };
+
+    const stAccountStorage = createMemoryStorage();
+    stAccountStorage.setItem('world_info_sort_order', '0');
+
+    const fakeContext = {
+        accountStorage: stAccountStorage,
+        extensionSettings: {},
+        eventTypes: { WORLDINFO_UPDATED: 'worldinfo_updated' },
+        eventSource: { emit() {}, on() {} },
+        saveSettingsDebounced() {},
+    };
+
+    const fakeJQuery = (selector) => {
+        if (selector === '#world_editor_select option:selected') {
+            return {
+                length: 1,
+                val: () => '0',
+                text: () => 'SyncBook',
+            };
+        }
+        return { length: 0 };
+    };
+
+    const adapter = createAdapter({
+        getContext: () => fakeContext,
+        loadWorldModule: async () => fakeWorldModule,
+        storage: stAccountStorage,
+        jQueryRef: () => fakeJQuery,
+        fetchImpl: async (url, opts = {}) => {
+            const body = JSON.parse(opts.body || '{}');
+            if (url === 'api/worldinfo/get') {
+                return { ok: true, json: async () => structuredClone(diskWorlds.get(body.name)) };
+            }
+            if (url === 'api/worldinfo/edit') {
+                diskWorlds.set(body.name, structuredClone(body.data));
+                return { ok: true, json: async () => ({ ok: true }) };
+            }
+            throw new Error(`Unexpected URL: ${url}`);
+        },
+    });
+
+    // Plan A: entrySort persists inside extensionSettings.st_lorebook_manager without touching ST's world_info_sort_order
+    assert.equal(adapter.getSettings().entrySort, 'order');
+    adapter.updateSettings({ entrySort: 'custom' });
+    assert.equal(adapter.getSettings().entrySort, 'custom');
+    assert.equal(stAccountStorage.getItem('world_info_sort_order'), '0');
+
+    // Standard disk read keeps disk values; live native editor read overlays in-memory dragged displayIndex
+    const standardRead = await adapter.getWorldData('SyncBook');
+    assert.equal(standardRead.entries['0'].displayIndex, 0);
+    const liveRead = await adapter.getWorldData('SyncBook', { preferLiveNativeEditor: true });
+    assert.equal(liveRead.entries['0'].displayIndex, 1);
+    assert.equal(liveRead.entries['1'].displayIndex, 0);
+
+    // Saving SyncBook updates disk + worldInfoCache AND calls showWorldEditor('SyncBook') to repaint ST's open panel
+    const reordered = {
+        name: 'SyncBook',
+        entries: {
+            '0': { ...newEntry(0, 5), comment: 'First' },
+            '1': { ...newEntry(1, 2), comment: 'Second' },
+        },
+    };
+    const saved = await adapter.saveWorldData('SyncBook', reordered);
+    assert.equal(saved, true);
+    assert.deepEqual(showEditorCalls, ['SyncBook']);
+    assert.equal(worldInfoCache.get('SyncBook').entries['0'].displayIndex, 5);
+    assert.equal(diskWorlds.get('SyncBook').entries['1'].displayIndex, 2);
+});

@@ -11,8 +11,10 @@ import {
     utf8ToBase64,
 } from '../src/utils.js';
 import {
+    allocateNextDisplayIndex,
     allocateNextUid,
     applyBatchPatchToEntries,
+    compareEntriesCustom,
     compileSearchMatcher,
     convertCharacterBookToNative,
     entryMatchesSearch,
@@ -21,6 +23,7 @@ import {
     newEntry,
     normalizeWorldData,
     prepareWorldForSave,
+    reorderEntriesCustom,
     transferEntriesBetweenWorlds,
 } from '../src/schema.js';
 
@@ -251,4 +254,49 @@ test('schema: transferEntriesBetweenWorlds (copy & move) and applyBatchPatchToEn
         names: ['Bob'],
         tags: [],
     });
+});
+
+test('schema: compareEntriesCustom, reorderEntriesCustom (full & filtered slots), and prepareWorldForSave display_index sync', () => {
+    const world = normalizeWorldData({
+        originalData: {
+            entries: [
+                { uid: 0, keys: ['a'], extensions: { display_index: 0 } },
+                { uid: 1, keys: ['b'], extensions: { display_index: 1 } },
+                { uid: 2, keys: ['c'], extensions: { display_index: 2 } },
+                { uid: 3, keys: ['d'] },
+            ],
+        },
+        entries: {
+            '0': { ...newEntry(0, 10), comment: 'Alpha', order: 50, extensions: { extra: true } },
+            '1': { ...newEntry(1, 10), comment: 'BetaHigherOrder', order: 90 },
+            '2': { ...newEntry(2, 20), comment: 'Gamma', order: 10 },
+            '3': { ...newEntry(3, 30), comment: 'Delta', order: 10 },
+        },
+    });
+
+    // Tie-breaking matches SillyTavern sortWorldInfoEntries: displayIndex ASC -> order DESC -> uid ASC
+    const sortedInitial = Object.entries(world.entries).sort(compareEntriesCustom).map(([k]) => k);
+    assert.deepEqual(sortedInitial, ['1', '0', '2', '3']);
+
+    // No-op reorder must not mutate or report changed
+    const noop = reorderEntriesCustom(world.entries, ['1', '0', '2', '3']);
+    assert.equal(noop.changed, false);
+
+    // Filtered subset reorder: suppose search matched ['0', '3'] and user dragged '3' before '0'
+    // Non-matching '1' and '2' must stay in their exact relative slots -> ['1', '3', '2', '0']
+    const subRes = reorderEntriesCustom(world.entries, ['3', '0']);
+    assert.equal(subRes.changed, true);
+    const afterSub = Object.entries(world.entries).sort(compareEntriesCustom).map(([k]) => k);
+    assert.deepEqual(afterSub, ['1', '3', '2', '0']);
+    assert.equal(world.entries['1'].displayIndex, 0);
+    assert.equal(world.entries['3'].displayIndex, 1);
+    assert.equal(world.entries['2'].displayIndex, 2);
+    assert.equal(world.entries['0'].displayIndex, 3);
+    assert.equal(allocateNextDisplayIndex(world.entries), 4);
+
+    // prepareWorldForSave mirrors displayIndex into entry.extensions.display_index & originalData.entries
+    const prepared = prepareWorldForSave(world);
+    assert.equal(prepared.entries['0'].extensions.display_index, 3);
+    assert.equal(prepared.originalData.entries.find(x => x.uid === 0).extensions.display_index, 3);
+    assert.equal(prepared.originalData.entries.find(x => x.uid === 3).extensions.display_index, 1);
 });

@@ -1,4 +1,4 @@
-/* ST-Lorebook-Manager v1.0.1 — Pure Native Scoped Stylesheet
+/* ST-Lorebook-Manager v1.1.0 — Pure Native Scoped Stylesheet
  * 100% `slm-*` namespace isolation; zero global element/SillyTavern style pollution.
  * Z-index contract: Workbench = 3010, Sub-modals = 3100, Toasts = 3150 (< ST-Reference-Panel floating 3200).
  */
@@ -1375,6 +1375,51 @@
     box-shadow: inset 3px 0 0 var(--slm-accent);
 }
 
+.slm-entries-list.slm-dragging-active {
+    user-select: none;
+}
+
+.slm-entry-card.slm-card-dragging {
+    opacity: 0.48;
+    border-style: dashed;
+    border-color: var(--slm-accent);
+}
+
+.slm-entry-card.slm-drop-before {
+    box-shadow: 0 -2px 0 0 var(--slm-accent);
+    border-top-color: var(--slm-accent);
+}
+
+.slm-entry-card.slm-drop-after {
+    box-shadow: 0 2px 0 0 var(--slm-accent);
+    border-bottom-color: var(--slm-accent);
+}
+
+.slm-drag-handle {
+    width: 22px;
+    height: 30px;
+    margin-left: -2px;
+    border-radius: 4px;
+    color: var(--slm-text-muted);
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    cursor: grab;
+    flex-shrink: 0;
+    touch-action: none;
+    user-select: none;
+    transition: color 0.12s ease, background 0.12s ease;
+}
+
+.slm-drag-handle:hover {
+    color: var(--slm-text);
+    background: rgba(255, 255, 255, 0.08);
+}
+
+.slm-entries-list.slm-dragging-active .slm-drag-handle {
+    cursor: grabbing;
+}
+
 .slm-entry-card.slm-disabled .slm-entry-summary {
     opacity: 0.52;
 }
@@ -2270,7 +2315,8 @@
     }
 
     .slm-entry-ord,
-    .slm-entry-keys {
+    .slm-entry-keys,
+    .slm-move-op {
         display: none;
     }
 

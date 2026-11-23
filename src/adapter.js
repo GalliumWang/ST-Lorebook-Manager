@@ -39,6 +39,7 @@ export function syncWorldInfoCache(worldModule, worldName, worldData = null) {
             if (existing && typeof existing === 'object') {
                 existing.entries = deepClone(cloned.entries || {});
                 if (cloned.name !== undefined) existing.name = cloned.name;
+                if (cloned.originalData !== undefined) existing.originalData = deepClone(cloned.originalData);
             }
             cache.set(worldName, cloned);
         } else {
@@ -53,6 +54,7 @@ export function syncWorldInfoCache(worldModule, worldName, worldData = null) {
             if (existing && typeof existing === 'object') {
                 existing.entries = deepClone(cloned.entries || {});
                 if (cloned.name !== undefined) existing.name = cloned.name;
+                if (cloned.originalData !== undefined) existing.originalData = deepClone(cloned.originalData);
             }
             cache[worldName] = cloned;
         } else {
@@ -138,16 +140,87 @@ export function createAdapter({
         });
     }
 
+    let selfEmittingDepth = 0;
+
     function emitWorldInfoUpdated(worldName, worldData = null) {
         const ctx = getContext();
         const eventName = ctx?.eventTypes?.WORLDINFO_UPDATED
             ?? ctx?.event_types?.WORLDINFO_UPDATED
             ?? 'worldinfo_updated';
+        selfEmittingDepth++;
         try {
             ctx?.eventSource?.emit?.(eventName, worldName, worldData ? deepClone(worldData) : null);
         } catch (err) {
             console.warn('[ST-Lorebook-Manager] emit WORLDINFO_UPDATED error:', err);
+        } finally {
+            selfEmittingDepth--;
         }
+    }
+
+    function isSelfEmittingWorldUpdate() {
+        return selfEmittingDepth > 0;
+    }
+
+    function readWorldFromNativeCache(worldModule, worldName) {
+        const cache = worldModule?.worldInfoCache;
+        if (!cache || !worldName) return null;
+        if (typeof cache.get === 'function') {
+            return cache.get(worldName) || null;
+        }
+        if (typeof cache === 'object') {
+            return Object.hasOwn(cache, worldName) ? cache[worldName] : null;
+        }
+        return null;
+    }
+
+    function getNativeEditorState() {
+        let worldName = '';
+        let drawerOpen = false;
+
+        if (typeof document !== 'undefined') {
+            const panel = document.getElementById?.('WorldInfo');
+            drawerOpen = Boolean(panel?.classList?.contains?.('openDrawer'));
+
+            const sel = document.getElementById?.('world_editor_select');
+            if (sel) {
+                const opts = sel.options
+                    ? Array.from(sel.options)
+                    : (Array.isArray(sel.children) ? sel.children.filter(c => c.tagName === 'OPTION') : []);
+                let chosen = null;
+                if (sel.selectedOptions?.[0]) {
+                    chosen = sel.selectedOptions[0];
+                } else if (typeof sel.selectedIndex === 'number' && sel.selectedIndex >= 0 && opts[sel.selectedIndex]) {
+                    chosen = opts[sel.selectedIndex];
+                } else if (sel.value !== undefined && sel.value !== '') {
+                    chosen = opts.find(o => String(o.value ?? o.getAttribute?.('value') ?? '') === String(sel.value));
+                } else {
+                    chosen = opts.find(o => o.selected || o.getAttribute?.('selected') !== null);
+                }
+                const val = chosen ? String(chosen.value ?? chosen.getAttribute?.('value') ?? '') : '';
+                if (chosen && val !== '') {
+                    worldName = String(chosen.textContent || '').trim();
+                }
+            }
+        }
+
+        if (!worldName) {
+            try {
+                const $ = jQueryRef?.();
+                if (typeof $ === 'function') {
+                    const $opt = $('#world_editor_select option:selected');
+                    if ($opt?.length && typeof $opt.text === 'function') {
+                        const val = typeof $opt.val === 'function' ? String($opt.val() ?? '') : '';
+                        if (val !== '') {
+                            worldName = String($opt.text() || '').trim();
+                        }
+                    }
+                }
+            } catch {
+                // Ignore jQuery lookup fallback errors
+            }
+        }
+
+        return { worldName, drawerOpen };
     }
 
     function onEvent(eventKey, handler) {
@@ -242,6 +315,7 @@ export function createAdapter({
             showTopBarButton: ext?.showTopBarButton !== false,
             sidebarWidth: typeof ext?.sidebarWidth === 'number' ? ext.sidebarWidth : 310,
             sidebarCollapsed: Boolean(ext?.sidebarCollapsed),
+            entrySort: typeof ext?.entrySort === 'string' ? ext.entrySort : 'order',
         };
     }
 
@@ -298,13 +372,29 @@ export function createAdapter({
         return [];
     }
 
-    async function getWorldData(worldName) {
+    async function getWorldData(worldName, { preferLiveNativeEditor = false } = {}) {
         if (!worldName) return null;
         try {
             const resp = await apiPost('api/worldinfo/get', { name: worldName });
             if (!resp.ok) return null;
             const data = await resp.json();
             if (data && typeof data === 'object') {
+                if (preferLiveNativeEditor && data.entries && typeof data.entries === 'object' && !Array.isArray(data.entries)) {
+                    try {
+                        const mod = await getWorldModule();
+                        const cached = readWorldFromNativeCache(mod, worldName);
+                        if (cached?.entries && typeof cached.entries === 'object') {
+                            for (const [k, entry] of Object.entries(data.entries)) {
+                                const liveEntry = cached.entries[k];
+                                if (entry && typeof entry === 'object' && liveEntry && Number.isFinite(Number(liveEntry.displayIndex))) {
+                                    entry.displayIndex = Number(liveEntry.displayIndex);
+                                }
+                            }
+                        }
+                    } catch {
+                        // Non-fatal: disk data remains authoritative fallback
+                    }
+                }
                 const count = data.entries && typeof data.entries === 'object'
                     ? Object.keys(data.entries).length
                     : 0;
@@ -335,6 +425,14 @@ export function createAdapter({
                 syncWorldInfoCache(mod, worldName, prepared);
                 if (refreshListUI) {
                     await mod?.updateWorldInfoList?.();
+                }
+                const { worldName: openEditorWorld } = getNativeEditorState();
+                if (openEditorWorld && openEditorWorld === worldName) {
+                    if (typeof mod?.showWorldEditor === 'function') {
+                        await mod.showWorldEditor(worldName);
+                    } else if (typeof document !== 'undefined') {
+                        document.getElementById?.('world_refresh')?.click?.();
+                    }
                 }
             } catch (err) {
                 console.warn('[ST-Lorebook-Manager] world-info.js sync warning:', err);
@@ -959,6 +1057,8 @@ export function createAdapter({
         apiPost,
         onEvent,
         emitWorldInfoUpdated,
+        isSelfEmittingWorldUpdate,
+        getNativeEditorState,
         getSettings,
         updateSettings,
         getCachedEntryCount,

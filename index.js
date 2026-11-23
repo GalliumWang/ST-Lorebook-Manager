@@ -1,11 +1,11 @@
-// ST-Lorebook-Manager v1.0.1 — Entry Point & SillyTavern Lifecycle Integration
+// ST-Lorebook-Manager v1.1.0 — Entry Point & SillyTavern Lifecycle Integration
 // Pure native DOM extension (zero iframe, zero build step, full lifecycle cleanup).
 
 import { createAdapter } from './src/adapter.js';
 import { createAdapterFolderStore } from './src/folders.js';
 import { createLorebookManager } from './src/manager.js';
 
-export const VERSION = '1.0.1';
+export const VERSION = '1.1.0';
 
 let runtime = null;
 let hookTriggered = false;

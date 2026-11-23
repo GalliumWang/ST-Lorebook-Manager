@@ -180,8 +180,15 @@ export function normalizeWorldData(raw) {
             entry.characterFilter = normalizeCharacterFilter(entry.extensions.character_filter);
         }
 
-        if (entry.displayIndex === undefined || entry.displayIndex === null) {
-            entry.displayIndex = typeof canonicalUid === 'number' ? canonicalUid : fallbackIndex;
+        if (entry.displayIndex === undefined || entry.displayIndex === null || !Number.isFinite(Number(entry.displayIndex))) {
+            const extDisplayIdx = entry.extensions?.display_index;
+            if (extDisplayIdx !== undefined && extDisplayIdx !== null && Number.isFinite(Number(extDisplayIdx))) {
+                entry.displayIndex = Number(extDisplayIdx);
+            } else {
+                entry.displayIndex = typeof canonicalUid === 'number' ? canonicalUid : fallbackIndex;
+            }
+        } else {
+            entry.displayIndex = Number(entry.displayIndex);
         }
         fallbackIndex++;
         normalizedEntries[keyStr] = entry;
@@ -189,6 +196,99 @@ export function normalizeWorldData(raw) {
 
     world.entries = normalizedEntries;
     return world;
+}
+
+/**
+ * Allocates the next `displayIndex` at the end of a world's custom order (matches SillyTavern native behavior).
+ */
+export function allocateNextDisplayIndex(entries) {
+    const obj = entries && typeof entries === 'object' ? entries : {};
+    let maxIdx = -1;
+    for (const v of Object.values(obj)) {
+        const d = Number(v?.displayIndex);
+        if (Number.isFinite(d) && d > maxIdx) maxIdx = d;
+    }
+    return maxIdx + 1;
+}
+
+/**
+ * Comparator matching SillyTavern's built-in `Custom` sort (`sortWorldInfoEntries` with `sortRule === 'custom'`):
+ *  1. Primary: `displayIndex` ascending
+ *  2. Secondary: `order` descending (`b.order - a.order`)
+ *  3. Tertiary: `uid` ascending (with numeric-aware string key fallback)
+ */
+export function compareEntriesCustom([ka, a], [kb, b]) {
+    const fallbackA = Number.isFinite(Number(a?.uid)) ? Number(a.uid) : 0;
+    const fallbackB = Number.isFinite(Number(b?.uid)) ? Number(b.uid) : 0;
+    const da = Number.isFinite(Number(a?.displayIndex)) ? Number(a.displayIndex) : fallbackA;
+    const db = Number.isFinite(Number(b?.displayIndex)) ? Number(b.displayIndex) : fallbackB;
+    if (da !== db) return da - db;
+
+    const oa = Number.isFinite(Number(a?.order)) ? Number(a.order) : 100;
+    const ob = Number.isFinite(Number(b?.order)) ? Number(b.order) : 100;
+    if (ob !== oa) return ob - oa;
+
+    const ua = Number(ka);
+    const ub = Number(kb);
+    if (Number.isFinite(ua) && Number.isFinite(ub) && ua !== ub) return ua - ub;
+    return String(ka).localeCompare(String(kb), 'zh-CN', { numeric: true });
+}
+
+/**
+ * Applies a new custom order for `orderedVisibleKeys` onto `entries` in place.
+ * - When all entries are visible, compacts `displayIndex` cleanly to `0..N-1`.
+ * - When a search filter is active (`orderedVisibleKeys` is a subset), swaps only the slots occupied
+ *   by those visible entries while keeping hidden entries in their exact relative positions.
+ * - Returns `{ changed: false, touchedKeys: [] }` without mutating if the resulting sequence is unchanged.
+ */
+export function reorderEntriesCustom(entries, orderedVisibleKeys) {
+    if (!entries || typeof entries !== 'object' || !Array.isArray(orderedVisibleKeys)) {
+        return { changed: false, touchedKeys: [] };
+    }
+
+    const allPairs = Object.entries(entries)
+        .filter(([, e]) => e && typeof e === 'object' && !Array.isArray(e))
+        .sort(compareEntriesCustom);
+
+    if (allPairs.length < 2) {
+        return { changed: false, touchedKeys: [] };
+    }
+
+    const oldFullKeys = allPairs.map(([k]) => k);
+    const validAllSet = new Set(oldFullKeys);
+    const seenVisible = new Set();
+    const cleanVisible = [];
+    for (const rawKey of orderedVisibleKeys) {
+        const k = uidKey(rawKey);
+        if (validAllSet.has(k) && !seenVisible.has(k)) {
+            seenVisible.add(k);
+            cleanVisible.push(k);
+        }
+    }
+
+    if (cleanVisible.length < 2) {
+        return { changed: false, touchedKeys: [] };
+    }
+
+    let visCursor = 0;
+    const newFullKeys = oldFullKeys.map(k => (seenVisible.has(k) ? cleanVisible[visCursor++] : k));
+
+    const orderSame = newFullKeys.length === oldFullKeys.length
+        && newFullKeys.every((k, i) => k === oldFullKeys[i]);
+    if (orderSame) {
+        return { changed: false, touchedKeys: [] };
+    }
+
+    const touchedKeys = [];
+    newFullKeys.forEach((k, idx) => {
+        const entry = entries[k];
+        if (entry && entry.displayIndex !== idx) {
+            entry.displayIndex = idx;
+            touchedKeys.push(k);
+        }
+    });
+
+    return { changed: true, touchedKeys };
 }
 
 /**
@@ -352,19 +452,35 @@ export function extractImportedWorld(json, fileName = '') {
 
 /**
  * Prepares a working world copy for saving (keeps secondary-key entries selective per spec,
- * and mirrors characterFilter into extensions.character_filter if extensions exists).
+ * and mirrors characterFilter + displayIndex into extensions / originalData for lossless SillyTavern sync).
  */
 export function prepareWorldForSave(worldData) {
     const out = deepClone(worldData || { entries: {} });
     if (!out.entries || typeof out.entries !== 'object') out.entries = {};
+    const origEntries = Array.isArray(out.originalData?.entries) ? out.originalData.entries : null;
+
     for (const [k, e] of Object.entries(out.entries)) {
         if (!e || typeof e !== 'object') continue;
         e.uid = canonicalUidFromKey(k);
         if (Array.isArray(e.keysecondary) && e.keysecondary.length > 0 && !e.selective) {
             e.selective = true;
         }
-        if (e.characterFilter && e.extensions && typeof e.extensions === 'object') {
-            e.extensions.character_filter = normalizeCharacterFilter(e.characterFilter);
+        if (e.extensions && typeof e.extensions === 'object' && !Array.isArray(e.extensions)) {
+            if (e.characterFilter) {
+                e.extensions.character_filter = normalizeCharacterFilter(e.characterFilter);
+            }
+            if (typeof e.displayIndex === 'number' && Number.isFinite(e.displayIndex)) {
+                e.extensions.display_index = e.displayIndex;
+            }
+        }
+        if (origEntries && typeof e.displayIndex === 'number' && Number.isFinite(e.displayIndex)) {
+            const orig = origEntries.find(x => x && (x.uid === e.uid || x.id === e.uid || String(x.uid ?? x.id ?? '') === k));
+            if (orig && typeof orig === 'object') {
+                if (!orig.extensions || typeof orig.extensions !== 'object' || Array.isArray(orig.extensions)) {
+                    orig.extensions = {};
+                }
+                orig.extensions.display_index = e.displayIndex;
+            }
         }
     }
     return out;
@@ -493,7 +609,7 @@ export function transferEntriesBetweenWorlds(sourceWorldData, targetWorldData, u
         const clone = deepClone(entry);
         const newUid = allocateNextUid(dst.entries);
         clone.uid = newUid;
-        clone.displayIndex = newUid;
+        clone.displayIndex = allocateNextDisplayIndex(dst.entries);
         dst.entries[String(newUid)] = clone;
         addedUids.push(String(newUid));
         if (move) {

@@ -1,6 +1,6 @@
 {
   "name": "st-lorebook-manager",
-  "version": "1.0.1",
+  "version": "1.1.0",
   "private": true,
   "type": "module",
   "description": "Standalone native World Info / Lorebook workbench for SillyTavern",

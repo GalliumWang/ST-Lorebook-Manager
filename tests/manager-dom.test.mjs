@@ -9,7 +9,7 @@ const PROJECT_ROOT = path.resolve(__dirname, '..');
 
 test('style.css & manifest.json: strict slm-* CSS namespace, z-index contract, viewport sizing, and lifecycle hooks', () => {
     const manifest = JSON.parse(fs.readFileSync(path.join(PROJECT_ROOT, 'manifest.json'), 'utf8'));
-    assert.equal(manifest.version, '1.0.1');
+    assert.equal(manifest.version, '1.1.0');
     assert.deepEqual(manifest.hooks, {
         activate: 'onActivate',
         enable: 'onEnable',
@@ -471,6 +471,17 @@ test('manager + index lifecycle: top-bar mount/cleanup, host drawer auto-close, 
                         comment: '深渊法典',
                         content: '隐藏着特殊代码 SECRET_CODE_7788 的禁忌章节。',
                         order: 20,
+                        displayIndex: 1,
+                        position: 0,
+                        disable: false,
+                    },
+                    '1': {
+                        uid: 1,
+                        key: ['序章'],
+                        comment: '世界序章',
+                        content: '排在自定义顺序首位的序章条目。',
+                        order: 50,
+                        displayIndex: 0,
                         position: 0,
                         disable: false,
                     },
@@ -479,16 +490,35 @@ test('manager + index lifecycle: top-bar mount/cleanup, host drawer auto-close, 
         ],
     ]);
 
+    const eventHandlers = new Map();
+    const sharedExtensionSettings = {};
     globalThis.SillyTavern = {
         getContext: () => ({
             characters: [{ avatar: 'Arthur.png', name: '亚瑟王', data: { extensions: { world: 'AlphaWorld' } } }],
             tags: [],
             tagMap: {},
-            extensionSettings: {},
+            extensionSettings: sharedExtensionSettings,
             powerUserSettings: {},
             groups: [],
-            eventSource: { on() {}, emit() {} },
-            eventTypes: {},
+            eventSource: {
+                on(evt, fn) {
+                    if (!eventHandlers.has(evt)) eventHandlers.set(evt, []);
+                    eventHandlers.get(evt).push(fn);
+                },
+                removeListener(evt, fn) {
+                    const arr = eventHandlers.get(evt) || [];
+                    const i = arr.indexOf(fn);
+                    if (i !== -1) arr.splice(i, 1);
+                },
+                emit(evt, ...args) {
+                    for (const fn of [...(eventHandlers.get(evt) || [])]) {
+                        fn(...args);
+                    }
+                },
+            },
+            eventTypes: {
+                WORLDINFO_UPDATED: 'worldinfo_updated',
+            },
             saveSettingsDebounced() {},
         }),
     };
@@ -635,6 +665,65 @@ test('manager + index lifecycle: top-bar mount/cleanup, host drawer auto-close, 
         assert.ok(
             wb.querySelector('textarea[data-field="content"][data-uid="0"]'),
             'Clicking full-text hit jumped to BetaWorld and auto-expanded entry #0',
+        );
+
+        // Custom entry order + Plan A sort persistence + pointer drag & quick-move + live WORLDINFO_UPDATED sync
+        const sortSelect = wb.querySelector('#slm-entry-sort');
+        assert.ok(sortSelect);
+        sortSelect.value = 'custom';
+        sortSelect.dispatchEvent(makeEvent('change'));
+        assert.equal(
+            sharedExtensionSettings.st_lorebook_manager?.entrySort,
+            'custom',
+            'Plan A: entrySort persisted in plugin extensionSettings',
+        );
+
+        const getRenderedUids = () => wb.querySelectorAll('.slm-entry-card').map(c => c.dataset.uid);
+        // BetaWorld has uid 1 (displayIndex: 0) before uid 0 (displayIndex: 1) in custom order
+        assert.deepEqual(getRenderedUids(), ['1', '0']);
+        assert.ok(wb.querySelector('[data-drag-handle="1"]'), 'Custom sort renders drag handles');
+
+        // Simulate pointer drag: drag uid '0' above uid '1'
+        const editorPane = wb.querySelector('#slm-editor-pane');
+        const cards = wb.querySelectorAll('.slm-entry-card');
+        cards[0].getBoundingClientRect = () => ({ top: 100, bottom: 150, height: 50 });
+        cards[1].getBoundingClientRect = () => ({ top: 160, bottom: 210, height: 50 });
+
+        const dragHandle0 = wb.querySelector('[data-drag-handle="0"]');
+        dragHandle0.dispatchEvent(makeEvent('pointerdown', { pointerId: 1, button: 0, clientY: 180 }));
+        editorPane.dispatchEvent(makeEvent('pointermove', { pointerId: 1, clientY: 105 }));
+        editorPane.dispatchEvent(makeEvent('pointerup', { pointerId: 1, clientY: 105 }));
+
+        assert.deepEqual(getRenderedUids(), ['0', '1'], 'Pointer drag reordered entry #0 above entry #1');
+        assert.equal(globalThis.STLorebookManager.isDirty(), true);
+
+        // Dragging / moving back to original custom order ['1', '0'] clears dirty back to false!
+        const moveDownBtn0 = wb.querySelector('[data-action="move-entry-down"][data-uid="0"]');
+        assert.ok(moveDownBtn0);
+        moveDownBtn0.click();
+        assert.deepEqual(getRenderedUids(), ['1', '0']);
+        assert.equal(globalThis.STLorebookManager.isDirty(), false, 'Reverting custom order back to saved state clears dirty');
+
+        // Move #0 up again and save -> persists displayIndex to disk
+        wb.querySelector('[data-action="move-entry-up"][data-uid="0"]').click();
+        assert.deepEqual(getRenderedUids(), ['0', '1']);
+        wb.dispatchEvent(makeEvent('keydown', { key: 's', ctrlKey: true }));
+        await new Promise(r => setTimeout(r, 30));
+        assert.equal(globalThis.STLorebookManager.isDirty(), false);
+        assert.equal(worldsOnDisk.get('BetaWorld').entries['0'].displayIndex, 0);
+        assert.equal(worldsOnDisk.get('BetaWorld').entries['1'].displayIndex, 1);
+
+        // Simulate external SillyTavern native World Info manager dragging #1 back above #0 and emitting WORLDINFO_UPDATED
+        const externallyReordered = structuredClone(worldsOnDisk.get('BetaWorld'));
+        externallyReordered.entries['1'].displayIndex = 0;
+        externallyReordered.entries['0'].displayIndex = 1;
+        worldsOnDisk.set('BetaWorld', externallyReordered);
+        globalThis.SillyTavern.getContext().eventSource.emit('worldinfo_updated', 'BetaWorld', externallyReordered);
+        await new Promise(r => setTimeout(r, 30));
+        assert.deepEqual(
+            getRenderedUids(),
+            ['1', '0'],
+            'External WORLDINFO_UPDATED from SillyTavern built-in editor hot-reorders open clean workbench in real time',
         );
 
         // Lifecycle cleanup on onDisable() + clean re-mount on onEnable()

@@ -30,11 +30,13 @@
 ### 5. 高阶条目编辑器与批量跨书迁移
 - **完整支持新版 SillyTavern 全部条目字段**：无损保留并可直观编辑触发状态（`Normal` / `Constant` / `Vectorized`）、插入位置（含 `@Depth` 深度与 `Role`、`Outlet` 插槽宏名称）、递归控制（不可被递归 / 阻止继续递归 / 延迟至第 N 层递归）、**触发时机限定（`Triggers`: Normal / Continue / Impersonate / Swipe / Regenerate / Quiet）**、**角色与标签过滤（`Character Filter` 白名单/黑名单 + 自动补全）**、**互斥组（`Inclusion Group`）**、扫描覆盖与时效回合（`Sticky` / `Cooldown` / `Delay`）、额外匹配源以及未知第三方扩展字段。
 - **Token 实时估算**：自动调用 `getTokenCountAsync`（带本地中英混合启发式回退与 LRU 缓存）统计单条目 Token 以及整书「常驻 / 启用总计 Tokens」。
+- **自定义条目顺序与跨端拖拽重排**：支持切换至「自定义顺序 (可拖拽)」视图（排序偏好由插件独立记忆），提供同时兼容桌面鼠标与手机触屏的手柄拖拽（支持列表边缘自动滚屏、多选条目成组移动，搜索过滤下仅交换可见槽位不打乱隐藏条目）及快捷上移/下移（按住 `Shift` 点击直接置顶/置底）。
 - **跨书批量操作栏**：支持全选、`Shift` 连选条目后一键 **复制到其他世界书**、**移动到其他世界书**（支持当场新建目标世界书并自动分配不冲突的 `UID`）、批量启用/禁用、批量修改位置/深度/顺序/概率/分组/递归参数及批量删除。
 - **与 `ST-Reference-Panel` 联动**：当检测到安装了 `ST-Reference-Panel`（数据引用速查面板）时，条目编辑器「内容」栏右侧自动显示 **`[📎 插入引用]`** 按钮，点击即可唤起引用面板并将选中的模板表达式精准插入当前文本框光标处。
 
 ### 6. 与 SillyTavern 原生世界书系统的双向零丢数同步
 - 保存、新建、导入、重命名、删除或跨书移动世界书条目时，直接在同域主窗口同步更新 `worldInfoCache`（同时兼容 `Map` 与普通对象及原地引用更新）、调用 `updateWorldInfoList()` 刷新 `world_names`，并派发 `WORLDINFO_UPDATED` 事件，彻底根除「插件保存后被酒馆旧内存缓存覆盖」的数据丢失隐患。
+- **自定义条目顺序（`displayIndex`）双向实时同步**：保存时无损同步 `displayIndex`、`extensions.display_index` 与 `originalData`，若酒馆内置世界书面板正打开同一本书则自动触发原地重绘；反之在酒馆内置世界书中拖拽排序后，无论是在 1 秒防抖期内立即切入工作台还是同屏监听 `WORLDINFO_UPDATED`，工作台均自动实时同步最新条目顺序。
 
 ---
 
@@ -49,7 +51,7 @@
 3. 点击安装并刷新页面，顶栏即会出现书册图标 <kbd>📖</kbd>。
 
 ### 方式二：手动安装 / 发行包解压
-将本仓库克隆或将 Release 中的 `ST-Lorebook-Manager-v1.0.1.zip` 解压至：
+将本仓库克隆或将 Release 中的 `ST-Lorebook-Manager-v1.1.0.zip` 解压至：
 ```text
 SillyTavern/public/scripts/extensions/third-party/ST-Lorebook-Manager/
 ```
@@ -64,6 +66,8 @@ SillyTavern/public/scripts/extensions/third-party/ST-Lorebook-Manager/
 | `Ctrl + S` / `Cmd + S` | 在工作台内随时保存当前世界书并同步酒馆缓存 |
 | 双击世界书标题 | 快速重命名当前世界书（同步迁移文件夹、标签与角色/全局/人设关联） |
 | `Shift + 点击复选框` | 在条目列表中连续范围多选条目 |
+| 自定义顺序下手柄拖拽 | 按住条目左侧手柄上下拖动调整顺序（勾选多条可成组拖拽移动） |
+| `Shift + 点击上移/下移` | 在自定义顺序模式下将当前（或所选）条目一键置顶 / 置底 |
 | `↑` / `↓` 方向键 | 焦点不在输入框时，在左侧可见世界书列表间快速上下切换 |
 | `/pattern/i` 搜索语法 | 在世界书全文检索或书内条目搜索框中输入斜杠包裹表达式即可启用正则匹配 |
 
@@ -80,7 +84,7 @@ npm run check
 # 运行全部单元测试（Schema、文件夹存储、ST 缓存同步适配器、工作台 DOM 与跨插件联动）
 npm test
 
-# 生成标准发行压缩包 ST-Lorebook-Manager-v1.0.1.zip
+# 生成标准发行压缩包 ST-Lorebook-Manager-v1.1.0.zip
 powershell -NoProfile -ExecutionPolicy Bypass -File tools/package.ps1
 ```
 
