@@ -163,3 +163,102 @@ export function deepClone(obj) {
     }
     return JSON.parse(JSON.stringify(obj));
 }
+
+/**
+ * Splits a keyword input string by ASCII comma (`,`), Chinese full-width comma (`，`),
+ * or newline while preserving commas inside `/regex/flags` literals (e.g. `/foo{1,3}/i`).
+ */
+export function splitKeywordTokens(raw) {
+    const str = String(raw ?? '');
+    if (!str.trim()) return [];
+    const tokens = [];
+    let cur = '';
+    let inRegex = false;
+    let inCharClass = false;
+    let escaped = false;
+
+    const flush = () => {
+        const t = cur.trim();
+        if (t) tokens.push(t);
+        cur = '';
+        inRegex = false;
+        inCharClass = false;
+        escaped = false;
+    };
+
+    for (let i = 0; i < str.length; i++) {
+        const ch = str[i];
+        if (!inRegex && cur.trim() === '' && ch === '/') {
+            inRegex = true;
+            cur += ch;
+            continue;
+        }
+        if (inRegex) {
+            cur += ch;
+            if (escaped) {
+                escaped = false;
+            } else if (ch === '\\') {
+                escaped = true;
+            } else if (ch === '[' && !inCharClass) {
+                inCharClass = true;
+            } else if (ch === ']' && inCharClass) {
+                inCharClass = false;
+            } else if (ch === '/' && !inCharClass) {
+                inRegex = false;
+            }
+            continue;
+        }
+        if (ch === ',' || ch === '，' || ch === '\n' || ch === '\r') {
+            flush();
+        } else {
+            cur += ch;
+        }
+    }
+    flush();
+    return tokens;
+}
+
+/**
+ * Returns true if `raw` ends mid-way through an unclosed `/regex` literal
+ * (e.g. `/foo{1`), so typing `,` inside `{1,3}` should not prematurely commit a pill.
+ */
+export function isIncompleteRegexToken(raw) {
+    const str = String(raw ?? '');
+    let cur = '';
+    let inRegex = false;
+    let inCharClass = false;
+    let escaped = false;
+
+    for (let i = 0; i < str.length; i++) {
+        const ch = str[i];
+        if (!inRegex && cur.trim() === '' && ch === '/') {
+            inRegex = true;
+            cur += ch;
+            continue;
+        }
+        if (inRegex) {
+            cur += ch;
+            if (escaped) {
+                escaped = false;
+            } else if (ch === '\\') {
+                escaped = true;
+            } else if (ch === '[' && !inCharClass) {
+                inCharClass = true;
+            } else if (ch === ']' && inCharClass) {
+                inCharClass = false;
+            } else if (ch === '/' && !inCharClass) {
+                inRegex = false;
+            }
+            continue;
+        }
+        if (ch === ',' || ch === '，' || ch === '\n' || ch === '\r') {
+            cur = '';
+            inRegex = false;
+            inCharClass = false;
+            escaped = false;
+        } else {
+            cur += ch;
+        }
+    }
+    return inRegex;
+}

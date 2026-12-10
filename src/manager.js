@@ -1,7 +1,7 @@
 // Main Two-Column Lorebook Workbench Controller for ST-Lorebook-Manager.
 // Pure native DOM (zero iframe, zero AI/scraper bloat, 100% `slm-*` namespace).
 
-import { debounce, deepClone, esc, estimateTokens, sanitizeWorldName, uidKey } from './utils.js';
+import { debounce, deepClone, esc, estimateTokens, isIncompleteRegexToken, sanitizeWorldName, splitKeywordTokens, uidKey } from './utils.js';
 import {
     LOGIC_OPTIONS,
     MATCH_SOURCES,
@@ -1252,18 +1252,175 @@ export function createLorebookManager({ adapter, folderStore, onOpenChange = nul
         `;
     }
 
-    function renderPillField(keyStr, field, values, placeholder, datalistId = '') {
-        const arr = Array.isArray(values) ? values : [];
-        const pills = arr.map((val, idx) => `
+    function renderPillItemHtml(keyStr, field, val, idx) {
+        return `
             <span class="slm-pill">
                 <span>${esc(val)}</span>
                 <button type="button" class="slm-pill-x" data-action="remove-pill" data-uid="${esc(keyStr)}" data-field="${esc(field)}" data-index="${idx}" title="移除">&times;</button>
-            </span>`).join('');
+            </span>`;
+    }
+
+    function renderPillField(keyStr, field, values, placeholder, datalistId = '') {
+        const arr = Array.isArray(values) ? values : [];
+        const pills = arr.map((val, idx) => renderPillItemHtml(keyStr, field, val, idx)).join('');
         return `
-            <div class="slm-pill-box" data-uid="${esc(keyStr)}" data-pill-box="${esc(field)}">
+            <div class="slm-pill-box" data-uid="${esc(keyStr)}" data-pill-box="${esc(field)}" data-placeholder="${esc(placeholder)}">
                 ${pills}
                 <input type="text" class="slm-pill-input" data-action="add-pill" data-uid="${esc(keyStr)}" data-field="${esc(field)}" placeholder="${arr.length ? '' : esc(placeholder)}" ${datalistId ? `list="${esc(datalistId)}"` : ''} autocomplete="off">
             </div>`;
+    }
+
+    function getEntryPillArray(entry, field) {
+        if (field === 'cf.names') {
+            entry.characterFilter = normalizeCharacterFilter(entry.characterFilter);
+            return entry.characterFilter.names;
+        }
+        if (field === 'cf.tags') {
+            entry.characterFilter = normalizeCharacterFilter(entry.characterFilter);
+            return entry.characterFilter.tags;
+        }
+        if (!Array.isArray(entry[field])) entry[field] = [];
+        return entry[field];
+    }
+
+    function createPillElement(keyStr, field, val, idx) {
+        const temp = document.createElement('div');
+        temp.innerHTML = renderPillItemHtml(keyStr, field, val, idx).trim();
+        return temp.firstElementChild;
+    }
+
+    function findPillBox(card, field) {
+        if (!card) return null;
+        return card.querySelector(`.slm-pill-box[data-pill-box="${field}"]`);
+    }
+
+    function syncPillBoxDOM(card, keyStr, field, arr, { keepInputValue = false } = {}) {
+        const box = findPillBox(card, field);
+        if (!box) return false;
+        const input = box.querySelector('.slm-pill-input');
+        box.querySelectorAll('.slm-pill').forEach(el => el.remove());
+        for (let i = 0; i < arr.length; i++) {
+            const pillEl = createPillElement(keyStr, field, arr[i], i);
+            if (!pillEl) continue;
+            if (input && typeof box.insertBefore === 'function') {
+                box.insertBefore(pillEl, input);
+            } else {
+                box.appendChild(pillEl);
+            }
+        }
+        if (input) {
+            if (!keepInputValue) input.value = '';
+            const ph = arr.length ? '' : (box.dataset.placeholder || '');
+            input.placeholder = ph;
+            input.setAttribute?.('placeholder', ph);
+        }
+        return true;
+    }
+
+    function appendPillsToBoxDOM(card, keyStr, field, addedItems, startIdx, totalLen) {
+        const box = findPillBox(card, field);
+        if (!box) return false;
+        const input = box.querySelector('.slm-pill-input');
+        for (let i = 0; i < addedItems.length; i++) {
+            const pillEl = createPillElement(keyStr, field, addedItems[i], startIdx + i);
+            if (!pillEl) continue;
+            if (input && typeof box.insertBefore === 'function') {
+                box.insertBefore(pillEl, input);
+            } else {
+                box.appendChild(pillEl);
+            }
+        }
+        if (input) {
+            input.value = '';
+            const ph = totalLen ? '' : (box.dataset.placeholder || '');
+            input.placeholder = ph;
+            input.setAttribute?.('placeholder', ph);
+        }
+        return true;
+    }
+
+    function renderEntryKeysPreviewHtml(e) {
+        const state = entryState(e);
+        if (state === 'constant') {
+            return '<span class="slm-key-tag slm-key-const">常驻激活</span>';
+        }
+        const keysArr = Array.isArray(e?.key) ? e.key : [];
+        return keysArr.slice(0, 3).map(k => `<span class="slm-key-tag">${esc(k)}</span>`).join('')
+            + (keysArr.length > 3 ? `<span class="slm-key-tag">+${keysArr.length - 3}</span>` : '');
+    }
+
+    function syncEntryHeaderAfterPillChange(keyStr, field) {
+        const wrap = rootEl?.querySelector('#slm-entries');
+        const card = findByUid(wrap, '.slm-entry-card', keyStr);
+        const entry = workingWorld?.entries?.[keyStr];
+        if (!card || !entry) return;
+
+        if (field === 'key') {
+            const keysEl = card.querySelector('.slm-entry-keys');
+            if (keysEl) keysEl.innerHTML = renderEntryKeysPreviewHtml(entry);
+            const titleEl = card.querySelector('.slm-entry-title');
+            if (titleEl) titleEl.textContent = entryTitle(entry);
+        } else if (field === 'cf.names' || field === 'cf.tags') {
+            const hasFilters = (Array.isArray(entry.triggers) && entry.triggers.length > 0)
+                || (entry.characterFilter && ((entry.characterFilter.names?.length || 0) + (entry.characterFilter.tags?.length || 0) > 0));
+            const existingFlag = card.querySelector('.slm-entry-filter-flag');
+            if (hasFilters && !existingFlag) {
+                const keysEl = card.querySelector('.slm-entry-keys');
+                if (keysEl && typeof keysEl.after === 'function') {
+                    const temp = document.createElement('div');
+                    temp.innerHTML = '<span class="slm-entry-filter-flag" title="已配置触发时机或角色过滤规则"><i class="fa-solid fa-filter"></i></span>';
+                    if (temp.firstElementChild) keysEl.after(temp.firstElementChild);
+                }
+            } else if (!hasFilters && existingFlag) {
+                existingFlag.remove();
+            }
+        }
+    }
+
+    function commitPillInput(inputEl) {
+        if (!inputEl || inputEl.dataset?.action !== 'add-pill') return false;
+        const keyStr = inputEl.dataset.uid;
+        const field = inputEl.dataset.field;
+        const entry = workingWorld?.entries?.[keyStr];
+        if (!entry || !field) return false;
+
+        const tokens = splitKeywordTokens(inputEl.value);
+        if (!tokens.length) {
+            inputEl.value = '';
+            return false;
+        }
+
+        const arr = getEntryPillArray(entry, field);
+        const startIdx = arr.length;
+        const added = [];
+        for (const part of tokens) {
+            if (!arr.includes(part)) {
+                arr.push(part);
+                added.push(part);
+            }
+        }
+
+        inputEl.value = '';
+        if (!added.length) return false;
+
+        checkEntryDirty(keyStr);
+        const card = findByUid(rootEl?.querySelector('#slm-entries'), '.slm-entry-card', keyStr);
+        if (!appendPillsToBoxDOM(card, keyStr, field, added, startIdx, arr.length)) {
+            refreshSingleEntryCard(keyStr);
+        } else {
+            syncEntryHeaderAfterPillChange(keyStr, field);
+        }
+        return true;
+    }
+
+    function flushPendingPillInputs() {
+        if (!rootEl) return;
+        const inputs = rootEl.querySelectorAll('.slm-pill-input[data-action="add-pill"]');
+        for (const inp of inputs) {
+            if (String(inp.value ?? '').trim()) {
+                commitPillInput(inp);
+            }
+        }
     }
 
     function renderEntryBodyHtml(keyStr, e) {
@@ -1527,10 +1684,7 @@ export function createLorebookManager({ adapter, folderStore, onOpenChange = nul
                 ? `Outlet${e.outletName ? `:${e.outletName}` : ''}`
                 : (POSITION_SHORT[posNum] || '角色前');
         const tok = entryTokenMap.get(keyStr) ?? estimateTokens(e.content);
-        const keysPreview = state === 'constant'
-            ? '<span class="slm-key-tag slm-key-const">常驻激活</span>'
-            : (e.key || []).slice(0, 3).map(k => `<span class="slm-key-tag">${esc(k)}</span>`).join('')
-                + ((e.key || []).length > 3 ? `<span class="slm-key-tag">+${e.key.length - 3}</span>` : '');
+        const keysPreview = renderEntryKeysPreviewHtml(e);
 
         const hasFilters = (Array.isArray(e.triggers) && e.triggers.length > 0)
             || (e.characterFilter && ((e.characterFilter.names?.length || 0) + (e.characterFilter.tags?.length || 0) > 0));
@@ -1895,6 +2049,7 @@ export function createLorebookManager({ adapter, folderStore, onOpenChange = nul
     }
 
     async function saveCurrentWorld() {
+        flushPendingPillInputs();
         if (!currentWorld || !workingWorld || !dirty) return true;
         const btn = rootEl?.querySelector('#slm-save-btn');
         if (btn) btn.disabled = true;
@@ -2930,6 +3085,7 @@ export function createLorebookManager({ adapter, folderStore, onOpenChange = nul
                 debouncedEntrySearch();
                 return;
             }
+            if (t.dataset?.action === 'add-pill') return;
             const field = t.dataset?.field;
             if (!field) return;
             const type = t.dataset.type || 'string';
@@ -3132,6 +3288,8 @@ export function createLorebookManager({ adapter, folderStore, onOpenChange = nul
                 return;
             }
 
+            if (t.dataset?.action === 'add-pill') return;
+
             const field = t.dataset?.field;
             if (!field) return;
             const keyStr = t.dataset.uid;
@@ -3141,7 +3299,7 @@ export function createLorebookManager({ adapter, folderStore, onOpenChange = nul
 
             if (field === 'position') {
                 refreshSingleEntryCard(keyStr);
-            } else {
+            } else if (field !== 'comment' && field !== 'content' && field !== 'order' && field !== 'outletName' && field !== 'depth') {
                 refreshSingleEntryCard(keyStr, { headerOnly: true });
             }
         });
@@ -3149,49 +3307,55 @@ export function createLorebookManager({ adapter, folderStore, onOpenChange = nul
         editorPane?.addEventListener('keydown', e => {
             const t = e.target;
             if (t.dataset?.action !== 'add-pill') return;
+            if (e.isComposing) return;
             const keyStr = t.dataset.uid;
             const field = t.dataset.field;
             const entry = workingWorld?.entries?.[keyStr];
             if (!entry) return;
 
-            const getPillArray = () => {
-                if (field === 'cf.names') {
-                    entry.characterFilter = normalizeCharacterFilter(entry.characterFilter);
-                    return entry.characterFilter.names;
-                }
-                if (field === 'cf.tags') {
-                    entry.characterFilter = normalizeCharacterFilter(entry.characterFilter);
-                    return entry.characterFilter.tags;
-                }
-                if (!Array.isArray(entry[field])) entry[field] = [];
-                return entry[field];
-            };
-
-            if ((e.key === 'Enter' || e.key === ',') && !e.isComposing) {
+            if (e.key === 'Enter') {
                 e.preventDefault();
-                const raw = t.value.replace(/,$/, '').trim();
-                if (!raw) return;
-                const arr = getPillArray();
-                for (const part of raw.split(',').map(s => s.trim()).filter(Boolean)) {
-                    if (!arr.includes(part)) arr.push(part);
-                }
-                checkEntryDirty(keyStr);
-                refreshSingleEntryCard(keyStr);
-                requestAnimationFrame(() => {
-                    const card = findByUid(rootEl?.querySelector('#slm-entries'), '.slm-entry-card', keyStr);
-                    card?.querySelector(`.slm-pill-input[data-field="${field}"]`)?.focus();
-                });
+                commitPillInput(t);
+            } else if ((e.key === ',' || e.key === '，') && !isIncompleteRegexToken(t.value)) {
+                e.preventDefault();
+                commitPillInput(t);
             } else if (e.key === 'Backspace' && t.value === '') {
-                const arr = getPillArray();
+                const arr = getEntryPillArray(entry, field);
                 if (arr.length > 0) {
+                    e.preventDefault();
                     arr.pop();
                     checkEntryDirty(keyStr);
-                    refreshSingleEntryCard(keyStr);
-                    requestAnimationFrame(() => {
-                        const card = findByUid(rootEl?.querySelector('#slm-entries'), '.slm-entry-card', keyStr);
-                        card?.querySelector(`.slm-pill-input[data-field="${field}"]`)?.focus();
-                    });
+                    const card = findByUid(rootEl?.querySelector('#slm-entries'), '.slm-entry-card', keyStr);
+                    if (!syncPillBoxDOM(card, keyStr, field, arr)) {
+                        refreshSingleEntryCard(keyStr);
+                    } else {
+                        syncEntryHeaderAfterPillChange(keyStr, field);
+                    }
                 }
+            }
+        });
+
+        editorPane?.addEventListener('paste', e => {
+            const t = e.target;
+            if (t.dataset?.action !== 'add-pill') return;
+            const pasted = e.clipboardData?.getData?.('text') ?? '';
+            if (!pasted) return;
+            const tokens = splitKeywordTokens(pasted);
+            const hasDelimiter = tokens.length > 1 || (/[,，\r\n]/.test(pasted) && !isIncompleteRegexToken(pasted));
+            if (!hasDelimiter) return;
+            e.preventDefault();
+            const cur = String(t.value ?? '');
+            const s = typeof t.selectionStart === 'number' ? t.selectionStart : cur.length;
+            const end = typeof t.selectionEnd === 'number' ? t.selectionEnd : cur.length;
+            t.value = cur.slice(0, s) + pasted + cur.slice(end);
+            commitPillInput(t);
+        });
+
+        editorPane?.addEventListener('focusout', e => {
+            const t = e.target;
+            if (t.dataset?.action !== 'add-pill') return;
+            if (String(t.value ?? '').trim()) {
+                commitPillInput(t);
             }
         });
 
@@ -3277,7 +3441,11 @@ export function createLorebookManager({ adapter, folderStore, onOpenChange = nul
         }
 
         const btn = e.target.closest('[data-action]');
-        if (!btn) return;
+        if (!btn) {
+            const pillBox = e.target.closest('.slm-pill-box');
+            if (pillBox) pillBox.querySelector('.slm-pill-input')?.focus();
+            return;
+        }
         const action = btn.dataset.action;
 
         switch (action) {
@@ -3533,18 +3701,17 @@ export function createLorebookManager({ adapter, folderStore, onOpenChange = nul
                 const field = btn.dataset.field;
                 const idx = Number(btn.dataset.index);
                 const entry = workingWorld?.entries?.[k];
-                if (!entry || !Number.isFinite(idx)) break;
-                if (field === 'cf.names') {
-                    entry.characterFilter = normalizeCharacterFilter(entry.characterFilter);
-                    entry.characterFilter.names.splice(idx, 1);
-                } else if (field === 'cf.tags') {
-                    entry.characterFilter = normalizeCharacterFilter(entry.characterFilter);
-                    entry.characterFilter.tags.splice(idx, 1);
-                } else if (Array.isArray(entry[field])) {
-                    entry[field].splice(idx, 1);
-                }
+                if (!entry || !field || !Number.isInteger(idx) || idx < 0) break;
+                const arr = getEntryPillArray(entry, field);
+                if (idx >= arr.length) break;
+                arr.splice(idx, 1);
                 checkEntryDirty(k);
-                refreshSingleEntryCard(k);
+                const card = findByUid(rootEl?.querySelector('#slm-entries'), '.slm-entry-card', k);
+                if (!syncPillBoxDOM(card, k, field, arr, { keepInputValue: true })) {
+                    refreshSingleEntryCard(k);
+                } else {
+                    syncEntryHeaderAfterPillChange(k, field);
+                }
                 break;
             }
             case 'insert-reference':

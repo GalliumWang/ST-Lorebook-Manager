@@ -9,7 +9,7 @@ const PROJECT_ROOT = path.resolve(__dirname, '..');
 
 test('style.css & manifest.json: strict slm-* CSS namespace, z-index contract, viewport sizing, and lifecycle hooks', () => {
     const manifest = JSON.parse(fs.readFileSync(path.join(PROJECT_ROOT, 'manifest.json'), 'utf8'));
-    assert.equal(manifest.version, '1.1.0');
+    assert.equal(manifest.version, '1.1.1');
     assert.deepEqual(manifest.hooks, {
         activate: 'onActivate',
         enable: 'onEnable',
@@ -169,6 +169,16 @@ function installMiniDOM() {
             child.parentElement = this;
             this.children.push(child);
             return child;
+        }
+        insertBefore(node, refNode) {
+            if (!node) return node;
+            if (!refNode) return this.appendChild(node);
+            if (node.parentElement) node.parentElement.removeChild(node);
+            const idx = this.children.indexOf(refNode);
+            if (idx === -1) return this.appendChild(node);
+            node.parentElement = this;
+            this.children.splice(idx, 0, node);
+            return node;
         }
         append(...nodes) {
             for (const n of nodes) {
@@ -725,6 +735,83 @@ test('manager + index lifecycle: top-bar mount/cleanup, host drawer auto-close, 
             ['1', '0'],
             'External WORLDINFO_UPDATED from SillyTavern built-in editor hot-reorders open clean workbench in real time',
         );
+
+        // Keyword pill input regression tests:
+        // 1) Typing (input/change) must not corrupt entry.key array or break entry collapse
+        // 2) Enter / ',' / '，' / paste appends without clearing existing tags; regex commas stay intact
+        // 3) Deleting pills via × and Backspace works all the way down to 0 tags (last tag removable)
+        // 4) Ctrl+S flushes uncommitted pill input text before saving
+        const card0 = wb.querySelector('.slm-entry-card[data-uid="0"]');
+        assert.ok(card0, 'BetaWorld entry #0 card is rendered');
+        const keyInput = card0.querySelector('.slm-pill-input[data-field="key"]');
+        assert.ok(keyInput, 'Entry #0 primary key pill input is rendered');
+
+        // BetaWorld entry #0 starts with ['深渊']
+        const getKeyPills = () => wb.querySelector('.slm-entry-card[data-uid="0"]')
+            .querySelectorAll('.slm-pill-box[data-pill-box="key"] .slm-pill span')
+            .map(s => s.textContent);
+        assert.deepEqual(getKeyPills(), ['深渊']);
+
+        // Simulate typing into pill input (fires input + change) then pressing Enter -> preserves '深渊'
+        keyInput.value = 'moon';
+        keyInput.dispatchEvent(makeEvent('input'));
+        keyInput.dispatchEvent(makeEvent('change'));
+        keyInput.dispatchEvent(makeEvent('keydown', { key: 'Enter' }));
+        assert.deepEqual(getKeyPills(), ['深渊', 'moon'], 'Enter appends new tag without clearing existing tags');
+
+        // Simulate comma & Chinese full-width comma commit
+        keyInput.value = 'sun';
+        keyInput.dispatchEvent(makeEvent('input'));
+        keyInput.dispatchEvent(makeEvent('keydown', { key: ',' }));
+        keyInput.value = 'comet';
+        keyInput.dispatchEvent(makeEvent('input'));
+        keyInput.dispatchEvent(makeEvent('keydown', { key: '，' }));
+        assert.deepEqual(getKeyPills(), ['深渊', 'moon', 'sun', 'comet']);
+
+        // Regex with quantifier comma must not split prematurely on ','
+        keyInput.value = '/foo{1';
+        keyInput.dispatchEvent(makeEvent('keydown', { key: ',' }));
+        assert.deepEqual(getKeyPills(), ['深渊', 'moon', 'sun', 'comet'], 'Comma inside unclosed regex does not commit early');
+        keyInput.value = '/foo{1,3}/i';
+        keyInput.dispatchEvent(makeEvent('keydown', { key: 'Enter' }));
+        assert.deepEqual(getKeyPills(), ['深渊', 'moon', 'sun', 'comet', '/foo{1,3}/i']);
+
+        // Paste batch comma-separated keywords
+        keyInput.dispatchEvent(makeEvent('paste', {
+            clipboardData: { getData: () => 'nova, nebula' },
+        }));
+        assert.deepEqual(getKeyPills(), ['深渊', 'moon', 'sun', 'comet', '/foo{1,3}/i', 'nova', 'nebula']);
+
+        // Collapse and re-expand entry #0 after modifying keywords (must not throw or stick open)
+        wb.querySelector('[data-action="toggle-entry"][data-uid="0"]').click();
+        assert.equal(wb.querySelector('.slm-entry-card[data-uid="0"] .slm-entry-body'), null, 'Entry collapses cleanly after keyword edits');
+        wb.querySelector('[data-action="toggle-entry"][data-uid="0"]').click();
+        assert.ok(wb.querySelector('.slm-entry-card[data-uid="0"] .slm-entry-body'), 'Entry re-expands cleanly');
+
+        // Delete pills via × and Backspace all the way down to 0 (last remaining tag is removable)
+        while (getKeyPills().length > 1) {
+            wb.querySelector('.slm-entry-card[data-uid="0"] .slm-pill-box[data-pill-box="key"] .slm-pill-x').click();
+        }
+        assert.equal(getKeyPills().length, 1, 'Down to last remaining tag');
+        // Remove the very last remaining tag via ×
+        wb.querySelector('.slm-entry-card[data-uid="0"] .slm-pill-box[data-pill-box="key"] .slm-pill-x').click();
+        assert.deepEqual(getKeyPills(), [], 'Last remaining tag can be removed via ×');
+
+        // Re-add 1 tag and remove the last remaining tag via Backspace
+        const keyInputAfter = wb.querySelector('.slm-entry-card[data-uid="0"] .slm-pill-input[data-field="key"]');
+        keyInputAfter.value = 'only-one';
+        keyInputAfter.dispatchEvent(makeEvent('input'));
+        keyInputAfter.dispatchEvent(makeEvent('keydown', { key: 'Enter' }));
+        assert.deepEqual(getKeyPills(), ['only-one']);
+        keyInputAfter.dispatchEvent(makeEvent('keydown', { key: 'Backspace' }));
+        assert.deepEqual(getKeyPills(), [], 'Last remaining tag can be removed via Backspace');
+
+        // Uncommitted text in pill input is flushed automatically on Ctrl+S
+        keyInputAfter.value = '深渊2';
+        keyInputAfter.dispatchEvent(makeEvent('input'));
+        wb.dispatchEvent(makeEvent('keydown', { key: 's', ctrlKey: true }));
+        await new Promise(r => setTimeout(r, 30));
+        assert.deepEqual(worldsOnDisk.get('BetaWorld').entries['0'].key, ['深渊2'], 'Ctrl+S flushes pending pill input and saves');
 
         // Lifecycle cleanup on onDisable() + clean re-mount on onEnable()
         await entryMod.onDisable();

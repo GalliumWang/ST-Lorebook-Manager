@@ -6,7 +6,9 @@ import {
     esc,
     estimateTokens,
     generateId,
+    isIncompleteRegexToken,
     sanitizeWorldName,
+    splitKeywordTokens,
     uidKey,
     utf8ToBase64,
 } from '../src/utils.js';
@@ -59,6 +61,17 @@ test('utils: esc, sanitizeWorldName, uidKey, canonicalUidFromKey, utf8ToBase64, 
     const b64 = utf8ToBase64(bigText);
     const decoded = Buffer.from(b64, 'base64').toString('utf8');
     assert.equal(decoded, bigText);
+
+    // Keyword tokenizer: ASCII & CJK commas, newlines, and regex literals containing commas
+    assert.deepEqual(splitKeywordTokens('李知恩, IU, 知恩'), ['李知恩', 'IU', '知恩']);
+    assert.deepEqual(splitKeywordTokens('李知恩，IU，知恩\n歌手'), ['李知恩', 'IU', '知恩', '歌手']);
+    assert.deepEqual(splitKeywordTokens('/foo{1,3}/i, bar, /a[\\/,]b/g'), ['/foo{1,3}/i', 'bar', '/a[\\/,]b/g']);
+    assert.deepEqual(splitKeywordTokens('   ,  '), []);
+    assert.equal(isIncompleteRegexToken('/foo{1'), true);
+    assert.equal(isIncompleteRegexToken('/foo{1,3}/i'), false);
+    assert.equal(isIncompleteRegexToken('plain, /bar{2'), true);
+    assert.equal(isIncompleteRegexToken('plain, /bar{2,4}/'), false);
+    assert.equal(isIncompleteRegexToken('plain'), false);
 
     assert.equal(estimateTokens(''), 0);
     assert.ok(estimateTokens('这是一段中文设定文本，包含若干角色背景。') > 5);
