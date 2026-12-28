@@ -565,6 +565,81 @@
     color: #9ec0ff;
 }
 
+.slm-world-batch-toggle {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    height: 28px;
+    padding: 0 9px;
+    border-radius: var(--slm-radius-sm);
+    border: 1px solid var(--slm-border-strong);
+    background: var(--slm-bg-panel);
+    color: var(--slm-text-secondary);
+    font-size: 12px;
+    cursor: pointer;
+    white-space: nowrap;
+    flex-shrink: 0;
+    transition: all 0.14s ease;
+}
+
+.slm-world-batch-toggle:hover:not(:disabled) {
+    color: var(--slm-text);
+    border-color: rgba(255, 255, 255, 0.24);
+}
+
+.slm-world-batch-toggle.slm-active {
+    background: var(--slm-accent-soft);
+    border-color: var(--slm-accent);
+    color: #9ec0ff;
+}
+
+.slm-world-batch-toggle:disabled {
+    opacity: 0.45;
+    cursor: not-allowed;
+}
+
+.slm-world-batch-bar {
+    display: flex;
+    flex-direction: column;
+    gap: 7px;
+    padding: 8px 10px;
+    background: #1f2a44;
+    border-bottom: 1px solid rgba(110, 152, 247, 0.42);
+    flex-shrink: 0;
+}
+
+.slm-world-batch-top {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+}
+
+.slm-world-batch-count {
+    font-size: 12px;
+    color: #cfe0ff;
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    min-width: 0;
+}
+
+.slm-world-batch-sub {
+    color: var(--slm-text-secondary);
+    font-size: 11px;
+}
+
+.slm-world-batch-actions {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 6px;
+}
+
+.slm-world-batch-actions .slm-btn-primary {
+    margin-left: auto;
+}
+
 .slm-tag-filter-panel {
     display: flex;
     flex-direction: column;
@@ -747,6 +822,25 @@
 .slm-world-row-wrap.slm-active {
     background: var(--slm-bg-active);
     border-color: rgba(110, 152, 247, 0.42);
+}
+
+.slm-world-row-wrap.slm-world-selected {
+    background: rgba(110, 152, 247, 0.18);
+    border-color: rgba(110, 152, 247, 0.52);
+}
+
+.slm-world-check,
+.slm-folder-check {
+    width: 14px;
+    height: 14px;
+    margin: 0 0 0 8px;
+    accent-color: var(--slm-accent);
+    cursor: pointer;
+    flex-shrink: 0;
+}
+
+.slm-folder-check {
+    margin: 0 2px 0 6px;
 }
 
 .slm-world-row {

@@ -9,7 +9,7 @@ const PROJECT_ROOT = path.resolve(__dirname, '..');
 
 test('style.css & manifest.json: strict slm-* CSS namespace, z-index contract, viewport sizing, and lifecycle hooks', () => {
     const manifest = JSON.parse(fs.readFileSync(path.join(PROJECT_ROOT, 'manifest.json'), 'utf8'));
-    assert.equal(manifest.version, '1.1.2');
+    assert.equal(manifest.version, '1.2.0');
     assert.deepEqual(manifest.hooks, {
         activate: 'onActivate',
         enable: 'onEnable',
@@ -812,6 +812,50 @@ test('manager + index lifecycle: top-bar mount/cleanup, host drawer auto-close, 
         wb.dispatchEvent(makeEvent('keydown', { key: 's', ctrlKey: true }));
         await new Promise(r => setTimeout(r, 30));
         assert.deepEqual(worldsOnDisk.get('BetaWorld').entries['0'].key, ['深渊2'], 'Ctrl+S flushes pending pill input and saves');
+
+        // Sidebar batch world selection + search filter + select-all + inline new folder batch move
+        const batchToggle = wb.querySelector('#slm-world-batch-toggle');
+        assert.ok(batchToggle, 'Sidebar batch toggle button is rendered');
+        batchToggle.click();
+        assert.equal(batchToggle.getAttribute('aria-pressed'), 'true', 'Batch mode toggled on');
+        const worldBatchBar = wb.querySelector('#slm-world-batch-bar');
+        assert.ok(worldBatchBar && !worldBatchBar.classList.contains('slm-hidden'), 'World batch bar is visible');
+
+        // Filter to BetaWorld, click "全选当前", then move to a newly created folder inline
+        const worldSearchInput = wb.querySelector('#slm-world-search');
+        worldSearchInput.value = 'Beta';
+        worldSearchInput.dispatchEvent(makeEvent('input'));
+        await new Promise(r => setTimeout(r, 20));
+
+        wb.querySelector('[data-action="select-all-worlds"]').click();
+        assert.equal(worldBatchBar.querySelector('strong')?.textContent, '1', 'Select-all selects currently filtered world(s)');
+        assert.match(worldBatchBar.textContent, /取消全选/, 'Select-all button switches to deselect label');
+
+        const batchMovePromise = (async () => {
+            wb.querySelector('[data-action="batch-move-worlds"]').click();
+        })();
+        await new Promise(r => setTimeout(r, 20));
+
+        const moveSelect = document.body.querySelector('#slm-move-folder-select');
+        assert.ok(moveSelect, 'Batch move folder dialog opened');
+        moveSelect.value = '__slm_create_new_folder__';
+        moveSelect.dispatchEvent(makeEvent('change'));
+        const newFolderInput = document.body.querySelector('#slm-move-new-folder-input');
+        assert.ok(newFolderInput, 'Inline new folder input shown');
+        newFolderInput.value = '批量新建分类';
+        const confirmMoveBtn = document.body.querySelector('.slm-modal-footer .slm-btn-primary');
+        assert.ok(confirmMoveBtn, 'Confirm batch move button present');
+        confirmMoveBtn.click();
+        await batchMovePromise;
+        await new Promise(r => setTimeout(r, 40));
+
+        // Clear search and verify new folder exists containing BetaWorld
+        worldSearchInput.value = '';
+        worldSearchInput.dispatchEvent(makeEvent('input'));
+        await new Promise(r => setTimeout(r, 20));
+        assert.match(wb.querySelector('#slm-world-list').textContent, /批量新建分类/, 'Newly created folder appears in sidebar');
+        batchToggle.click();
+        assert.equal(batchToggle.getAttribute('aria-pressed'), 'false', 'Batch mode exits cleanly');
 
         // Lifecycle cleanup on onDisable() + clean re-mount on onEnable()
         await entryMod.onDisable();

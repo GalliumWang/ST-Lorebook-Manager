@@ -98,6 +98,9 @@ export function createLorebookManager({ adapter, folderStore, onOpenChange = nul
     let tagFilterSearch = '';
     let folderLoadError = false;
     let creatingNewWorld = false;
+    let worldBatchMode = false;
+    const selectedWorlds = new Set();
+    let lastClickedWorldId = null;
 
     // Active world editor state
     let selectSeq = 0;
@@ -803,6 +806,10 @@ export function createLorebookManager({ adapter, folderStore, onOpenChange = nul
                             <span id="slm-tag-filter-summary">全部标签</span>
                             <i class="fa-solid fa-chevron-down"></i>
                         </button>
+                        <button type="button" class="slm-world-batch-toggle" id="slm-world-batch-toggle" data-action="toggle-world-batch" aria-pressed="false" title="批量选择世界书并移动文件夹">
+                            <i class="fa-solid fa-list-check"></i>
+                            <span>批量</span>
+                        </button>
                     </div>
 
                     <div id="slm-tag-filter-panel" class="slm-tag-filter-panel slm-hidden">
@@ -818,6 +825,8 @@ export function createLorebookManager({ adapter, folderStore, onOpenChange = nul
                         <button type="button" class="slm-link-btn" id="slm-clear-tags">清空标签筛选</button>
                     </div>
                 </div>
+
+                <div class="slm-world-batch-bar slm-hidden" id="slm-world-batch-bar" role="region" aria-label="世界书批量操作"></div>
 
                 <div class="slm-world-list" id="slm-world-list" role="region" aria-label="世界书列表"></div>
             </aside>
@@ -935,9 +944,11 @@ export function createLorebookManager({ adapter, folderStore, onOpenChange = nul
                </div>`
             : '';
 
+        const isSelected = worldBatchMode && selectedWorlds.has(fileId);
         return `
             <div class="slm-world-item">
-                <div class="slm-world-row-wrap${active}">
+                <div class="slm-world-row-wrap${active}${isSelected ? ' slm-world-selected' : ''}">
+                    ${worldBatchMode ? `<input type="checkbox" class="slm-world-check" data-action="toggle-world-select" data-world="${esc(fileId)}" ${isSelected ? 'checked' : ''} aria-label="选择世界书 ${esc(fileId)}">` : ''}
                     <button type="button" class="slm-world-row${active}" data-action="select-world" data-world="${esc(fileId)}" title="${esc(fileId)}">
                         <i class="fa-solid fa-book slm-world-icon"></i>
                         <span class="slm-world-info">
@@ -948,6 +959,7 @@ export function createLorebookManager({ adapter, folderStore, onOpenChange = nul
                         </span>
                         <span class="slm-world-badges">${renderWorldBadges(bindings)}</span>
                     </button>
+                    ${worldBatchMode ? '' : `
                     <span class="slm-world-ops">
                         <button type="button" class="slm-row-op" data-action="edit-tags" data-world="${esc(fileId)}" title="编辑标签" aria-label="编辑标签" ${folderStore.isReady() ? '' : 'disabled'}>
                             <i class="fa-solid fa-tags"></i>
@@ -955,10 +967,73 @@ export function createLorebookManager({ adapter, folderStore, onOpenChange = nul
                         <button type="button" class="slm-row-op" data-action="move-world" data-world="${esc(fileId)}" title="移入文件夹" aria-label="移入文件夹" ${folderStore.isReady() ? '' : 'disabled'}>
                             <i class="fa-solid fa-folder-open"></i>
                         </button>
-                    </span>
+                    </span>`}
                 </div>
                 ${ftHtml}
             </div>`;
+    }
+
+    function renderWorldBatchBar(filteredList = filteredSortedWorlds()) {
+        if (!rootEl) return;
+        const toggleBtn = rootEl.querySelector('#slm-world-batch-toggle');
+        const bar = rootEl.querySelector('#slm-world-batch-bar');
+        const ready = folderStore.isReady();
+
+        if (!ready && worldBatchMode) {
+            worldBatchMode = false;
+            selectedWorlds.clear();
+            lastClickedWorldId = null;
+        }
+
+        if (toggleBtn) {
+            toggleBtn.disabled = !ready;
+            toggleBtn.classList.toggle('slm-active', worldBatchMode);
+            toggleBtn.setAttribute('aria-pressed', String(worldBatchMode));
+        }
+        if (!bar) return;
+
+        // Prune stale names no longer in worldsList
+        const validIds = new Set(worldsList.map(w => w.file_id));
+        for (const id of [...selectedWorlds]) {
+            if (!validIds.has(id)) selectedWorlds.delete(id);
+        }
+
+        if (!worldBatchMode) {
+            bar.classList.add('slm-hidden');
+            bar.innerHTML = '';
+            return;
+        }
+
+        const filteredIds = filteredList.map(w => w.file_id);
+        const selectedInFiltered = filteredIds.filter(id => selectedWorlds.has(id)).length;
+        const allFilteredSelected = filteredIds.length > 0 && selectedInFiltered === filteredIds.length;
+        const filterNote = filteredIds.length < worldsList.length
+            ? ` <span class="slm-world-batch-sub">（当前匹配 ${selectedInFiltered}/${filteredIds.length}）</span>`
+            : '';
+
+        bar.classList.remove('slm-hidden');
+        bar.innerHTML = `
+            <div class="slm-world-batch-top">
+                <span class="slm-world-batch-count">
+                    <i class="fa-solid fa-check-double"></i>
+                    已选 <strong>${selectedWorlds.size}</strong> 本${filterNote}
+                </span>
+                <button type="button" class="slm-row-op" data-action="toggle-world-batch" title="退出批量模式" aria-label="退出批量模式">
+                    <i class="fa-solid fa-xmark"></i>
+                </button>
+            </div>
+            <div class="slm-world-batch-actions">
+                <button type="button" class="slm-btn slm-btn-secondary slm-btn-sm" data-action="select-all-worlds" ${filteredIds.length === 0 ? 'disabled' : ''}>
+                    ${allFilteredSelected ? '取消全选' : '全选当前'}
+                </button>
+                <button type="button" class="slm-btn slm-btn-secondary slm-btn-sm" data-action="clear-world-selection" ${selectedWorlds.size === 0 ? 'disabled' : ''}>
+                    清空
+                </button>
+                <button type="button" class="slm-btn slm-btn-primary slm-btn-sm" data-action="batch-move-worlds" ${selectedWorlds.size === 0 || !ready ? 'disabled' : ''}>
+                    <i class="fa-solid fa-folder-open"></i> 移入文件夹
+                </button>
+            </div>
+        `;
     }
 
     function renderWorldList() {
@@ -983,6 +1058,7 @@ export function createLorebookManager({ adapter, folderStore, onOpenChange = nul
         renderTagFilterPanel();
 
         const list = filteredSortedWorlds();
+        renderWorldBatchBar(list);
         const qRaw = worldSearch.trim();
         let html = '';
 
@@ -1009,18 +1085,27 @@ export function createLorebookManager({ adapter, folderStore, onOpenChange = nul
         }
 
         const filtersActive = hasWorldFilters();
+        const partialFolderIds = new Set();
         for (const group of groupedWorlds(list)) {
             const countLabel = filtersActive ? `${group.worlds.length} / ${group.total}` : `${group.total}`;
+            let folderCheckHtml = '';
+            if (worldBatchMode && group.worlds.length > 0) {
+                const selInGroup = group.worlds.filter(w => selectedWorlds.has(w.file_id)).length;
+                const allInGroup = selInGroup === group.worlds.length;
+                if (selInGroup > 0 && !allInGroup) partialFolderIds.add(group.id);
+                folderCheckHtml = `<input type="checkbox" class="slm-folder-check" data-action="toggle-folder-select" data-folder="${esc(group.id)}" ${allInGroup ? 'checked' : ''} aria-label="全选文件夹 ${esc(group.name)}" title="全选/取消全选“${esc(group.name)}”中当前显示的 ${group.worlds.length} 本世界书">`;
+            }
             html += `
                 <section class="slm-folder-group">
                     <div class="slm-folder-head">
+                        ${folderCheckHtml}
                         <button type="button" class="slm-folder-toggle" data-action="toggle-folder" data-folder="${esc(group.id)}" aria-expanded="${group.expanded}" ${filtersActive || !folderStore.isReady() ? 'disabled' : ''} title="${filtersActive ? '清空筛选后可折叠文件夹' : esc(group.name)}">
                             <i class="fa-solid fa-chevron-${group.expanded ? 'down' : 'right'} slm-folder-chevron"></i>
                             <i class="fa-solid fa-folder${group.expanded ? '-open' : ''}"></i>
                             <span class="slm-folder-name">${esc(group.name)}</span>
                             <span class="slm-folder-cnt">${countLabel}</span>
                         </button>
-                        ${group.id ? `
+                        ${group.id && !worldBatchMode ? `
                             <button type="button" class="slm-row-op" data-action="rename-folder" data-folder="${esc(group.id)}" title="重命名文件夹"><i class="fa-solid fa-pen"></i></button>
                             <button type="button" class="slm-row-op" data-action="delete-folder" data-folder="${esc(group.id)}" title="删除文件夹"><i class="fa-solid fa-trash"></i></button>
                         ` : ''}
@@ -1030,6 +1115,14 @@ export function createLorebookManager({ adapter, folderStore, onOpenChange = nul
         }
 
         listEl.innerHTML = html;
+
+        if (partialFolderIds.size > 0) {
+            for (const chk of listEl.querySelectorAll('.slm-folder-check')) {
+                if (partialFolderIds.has(chk.dataset.folder)) {
+                    chk.indeterminate = true;
+                }
+            }
+        }
 
         if (creatingNewWorld) {
             const inp = listEl.querySelector('#slm-new-world-input');
@@ -2903,17 +2996,93 @@ export function createLorebookManager({ adapter, folderStore, onOpenChange = nul
 
     async function handleMoveWorldFolder(worldName) {
         if (!folderStore.isReady()) return;
-        const nextFolder = await moveWorldFolderDialog({
+        const choice = await moveWorldFolderDialog({
             worldName,
             folders: folderStore.getFolders(),
             currentFolderId: folderStore.folderFor(worldName),
         });
-        if (nextFolder === null) return;
+        if (!choice) return;
         try {
-            await folderStore.moveWorld(worldName, nextFolder);
+            const res = await folderStore.moveWorlds([worldName], choice.folderId, {
+                createFolderName: choice.createFolderName,
+            });
             renderWorldList();
+            if (res?.created) {
+                showToast(`已新建文件夹“${res.folderName}”并移入“${worldName}”`, 'success', 2600);
+            }
         } catch (err) {
             showToast(err.message || '移动世界书失败', 'error');
+        }
+    }
+
+    function toggleWorldBatchMode(forceState) {
+        const next = typeof forceState === 'boolean' ? forceState : !worldBatchMode;
+        if (next && !folderStore.isReady()) return;
+        worldBatchMode = next;
+        if (!worldBatchMode) {
+            selectedWorlds.clear();
+            lastClickedWorldId = null;
+        }
+        renderWorldList();
+    }
+
+    function applyWorldSelection(worldId, checked, shiftKey = false) {
+        if (!worldId) return;
+        if (shiftKey && lastClickedWorldId !== null) {
+            const orderedIds = visibleSortedWorlds().map(w => w.file_id);
+            const i1 = orderedIds.indexOf(lastClickedWorldId);
+            const i2 = orderedIds.indexOf(worldId);
+            if (i1 !== -1 && i2 !== -1) {
+                const [lo, hi] = i1 < i2 ? [i1, i2] : [i2, i1];
+                for (let i = lo; i <= hi; i++) {
+                    if (checked) selectedWorlds.add(orderedIds[i]);
+                    else selectedWorlds.delete(orderedIds[i]);
+                }
+                lastClickedWorldId = worldId;
+                renderWorldList();
+                return;
+            }
+        }
+        if (checked) selectedWorlds.add(worldId);
+        else selectedWorlds.delete(worldId);
+        lastClickedWorldId = worldId;
+        renderWorldList();
+    }
+
+    async function handleBatchMoveWorldsFolder() {
+        if (!folderStore.isReady()) return;
+        const validIds = new Set(worldsList.map(w => w.file_id));
+        const targets = [...selectedWorlds].filter(id => validIds.has(id));
+        if (!targets.length) return;
+
+        const folderIds = new Set(targets.map(id => folderStore.folderFor(id)));
+        const commonFolderId = folderIds.size === 1 ? [...folderIds][0] : '';
+
+        const choice = await moveWorldFolderDialog({
+            worldNames: targets,
+            folders: folderStore.getFolders(),
+            currentFolderId: commonFolderId,
+        });
+        if (!choice) return;
+
+        try {
+            const res = await folderStore.moveWorlds(targets, choice.folderId, {
+                createFolderName: choice.createFolderName,
+            });
+            selectedWorlds.clear();
+            lastClickedWorldId = null;
+            renderWorldList();
+            if (res) {
+                showToast(
+                    res.created
+                        ? `已新建文件夹“${res.folderName}”并移入 ${res.count} 本世界书`
+                        : `已将 ${res.count} 本世界书移入“${res.folderName}”`,
+                    'success',
+                    2800,
+                );
+            }
+        } catch (err) {
+            showToast(err.message || '批量移动世界书失败', 'error');
         }
     }
 
@@ -3381,6 +3550,12 @@ export function createLorebookManager({ adapter, folderStore, onOpenChange = nul
                     renderTagFilterPanel();
                     return;
                 }
+                if (worldBatchMode) {
+                    e.preventDefault();
+                    e.stopPropagation();
+                    toggleWorldBatchMode(false);
+                    return;
+                }
             }
             if ((e.key === 'ArrowDown' || e.key === 'ArrowUp') && !hasOpenSubModal()) {
                 const tag = e.target?.tagName;
@@ -3408,6 +3583,27 @@ export function createLorebookManager({ adapter, folderStore, onOpenChange = nul
         const moreMenu = rootEl.querySelector('#slm-more-menu');
         if (moreMenu && !moreMenu.classList.contains('slm-hidden') && !e.target.closest('.slm-dropdown-wrap')) {
             moreMenu.classList.add('slm-hidden');
+        }
+
+        // World batch selection checkboxes (individual & per-folder)
+        const worldCheck = e.target.closest('input[data-action="toggle-world-select"]');
+        if (worldCheck) {
+            applyWorldSelection(worldCheck.dataset.world, worldCheck.checked, e.shiftKey);
+            return;
+        }
+        const folderCheck = e.target.closest('input[data-action="toggle-folder-select"]');
+        if (folderCheck) {
+            const fid = folderCheck.dataset.folder;
+            const group = groupedWorlds().find(g => g.id === fid);
+            if (group) {
+                for (const w of group.worlds) {
+                    if (folderCheck.checked) selectedWorlds.add(w.file_id);
+                    else selectedWorlds.delete(w.file_id);
+                }
+                lastClickedWorldId = null;
+                renderWorldList();
+            }
+            return;
         }
 
         // Entry selection checkbox (supports Shift+Click range selection)
@@ -3487,8 +3683,37 @@ export function createLorebookManager({ adapter, folderStore, onOpenChange = nul
             case 'edit-tags':
                 await handleEditWorldTags(btn.dataset.world);
                 break;
+            case 'toggle-world-batch':
+                toggleWorldBatchMode();
+                break;
+            case 'select-all-worlds': {
+                const filteredIds = filteredSortedWorlds().map(w => w.file_id);
+                if (!filteredIds.length) break;
+                const allSelected = filteredIds.every(id => selectedWorlds.has(id));
+                if (allSelected) {
+                    for (const id of filteredIds) selectedWorlds.delete(id);
+                } else {
+                    for (const id of filteredIds) selectedWorlds.add(id);
+                }
+                lastClickedWorldId = null;
+                renderWorldList();
+                break;
+            }
+            case 'clear-world-selection':
+                selectedWorlds.clear();
+                lastClickedWorldId = null;
+                renderWorldList();
+                break;
+            case 'batch-move-worlds':
+                await handleBatchMoveWorldsFolder();
+                break;
             case 'select-world':
-                await selectWorld(btn.dataset.world);
+                if (worldBatchMode) {
+                    const wid = btn.dataset.world;
+                    applyWorldSelection(wid, !selectedWorlds.has(wid), e.shiftKey);
+                } else {
+                    await selectWorld(btn.dataset.world);
+                }
                 break;
             case 'jump-hit':
                 await selectWorld(btn.dataset.world, { focusUid: btn.dataset.uid });

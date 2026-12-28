@@ -214,6 +214,40 @@ export function createFolderStore({ readRemote, writeRemote, cryptoObj = globalT
         });
     }
 
+    function moveWorlds(worlds, id = '', { createFolderName = '' } = {}) {
+        return change(next => {
+            const list = [...new Set((Array.isArray(worlds) ? worlds : []).filter(w => typeof w === 'string' && w))];
+            if (!list.length) return false;
+            let targetId = id || '';
+            let createdName = '';
+            if (createFolderName) {
+                createdName = validFolderName(next, createFolderName);
+                targetId = generateId(cryptoObj);
+                next.folders.push({ id: targetId, name: createdName, collapsed: false });
+            } else if (targetId && !next.folders.some(f => f.id === targetId)) {
+                throw new Error('目标文件夹已不存在');
+            }
+            if (targetId) {
+                for (const world of list) {
+                    next.assignments[world] = targetId;
+                }
+                next.folders.find(f => f.id === targetId).collapsed = false;
+            } else {
+                for (const world of list) {
+                    delete next.assignments[world];
+                }
+                next.uncategorizedCollapsed = false;
+            }
+            const targetFolder = targetId ? next.folders.find(f => f.id === targetId) : null;
+            return {
+                folderId: targetId,
+                folderName: targetFolder ? targetFolder.name : '未分类',
+                count: list.length,
+                created: Boolean(createdName),
+            };
+        });
+    }
+
     /**
      * Optimistically toggles folder collapse state in memory immediately so UI repaints in 0ms,
      * then persists asynchronously through the serialized write queue.
@@ -356,6 +390,7 @@ export function createFolderStore({ readRemote, writeRemote, cryptoObj = globalT
         renameFolder,
         deleteFolder,
         moveWorld,
+        moveWorlds,
         toggleFolder,
         expandFolder,
         renameWorld,

@@ -138,3 +138,68 @@ test('folders: createAdapterFolderStore reads 404 as empty v2 and uploads base64
     assert.equal(savedJson.version, 2);
     assert.equal(savedJson.folders[0].name, '测试分类');
 });
+
+test('folders: moveWorlds atomically moves multiple worlds (existing folder, new folder, and uncategorized) in a single write', async () => {
+    let serverSnapshot = {
+        version: 2,
+        folders: [{ id: 'f1', name: '既有分组', collapsed: true }],
+        assignments: { BookA: 'f1' },
+        tags: {},
+        uncategorizedCollapsed: true,
+    };
+    let writeCount = 0;
+
+    const store = createFolderStore({
+        async readRemote() {
+            return structuredClone(serverSnapshot);
+        },
+        async writeRemote(jsonStr) {
+            writeCount++;
+            serverSnapshot = JSON.parse(jsonStr);
+        },
+    });
+
+    await store.load();
+
+    // 1. Atomic create-new-folder + move 3 worlds (with duplicate name deduplication) in ONE write
+    const createdRes = await store.moveWorlds(['乃琳_1', '乃琳_2', '乃琳_1', '乃琳_16'], '', {
+        createFolderName: '乃琳合集',
+    });
+    assert.equal(writeCount, 1, 'Creating folder and moving 3 worlds takes exactly 1 remote write');
+    assert.equal(createdRes.created, true);
+    assert.equal(createdRes.count, 3);
+    assert.equal(createdRes.folderName, '乃琳合集');
+    assert.equal(store.folderFor('乃琳_1'), createdRes.folderId);
+    assert.equal(store.folderFor('乃琳_2'), createdRes.folderId);
+    assert.equal(store.folderFor('乃琳_16'), createdRes.folderId);
+    assert.equal(store.isCollapsed(createdRes.folderId), false);
+
+    // 2. Duplicate / reserved folder name validation rejects without writing
+    await assert.rejects(
+        store.moveWorlds(['乃琳_1'], '', { createFolderName: '乃琳合集' }),
+        /已存在同名文件夹/,
+    );
+    await assert.rejects(
+        store.moveWorlds(['乃琳_1'], '', { createFolderName: '未分类' }),
+        /系统保留/,
+    );
+    assert.equal(writeCount, 1);
+
+    // 3. Batch move to existing collapsed folder expands it
+    const existRes = await store.moveWorlds(['乃琳_1', '乃琳_2'], 'f1');
+    assert.equal(writeCount, 2);
+    assert.equal(existRes.created, false);
+    assert.equal(existRes.folderId, 'f1');
+    assert.equal(store.folderFor('乃琳_1'), 'f1');
+    assert.equal(store.folderFor('乃琳_2'), 'f1');
+    assert.equal(store.isCollapsed('f1'), false);
+
+    // 4. Batch move back to uncategorized ('') removes assignments and expands uncategorized
+    const uncatRes = await store.moveWorlds(['BookA', '乃琳_1'], '');
+    assert.equal(writeCount, 3);
+    assert.equal(uncatRes.folderId, '');
+    assert.equal(uncatRes.folderName, '未分类');
+    assert.equal(store.folderFor('BookA'), '');
+    assert.equal(store.folderFor('乃琳_1'), '');
+    assert.equal(store.isCollapsed(''), false);
+});

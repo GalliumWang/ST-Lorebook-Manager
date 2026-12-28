@@ -310,19 +310,28 @@ export function promptDialog({
 }
 
 /**
- * Folder move dialog for a lorebook.
+ * Folder move dialog for one or multiple lorebooks (supports creating a new folder inline).
+ * Returns `{ folderId, createFolderName }` or `null` if cancelled.
  */
-export function moveWorldFolderDialog({ worldName, folders = [], currentFolderId = '' }) {
+export function moveWorldFolderDialog({ worldName = '', worldNames = null, folders = [], currentFolderId = '' }) {
+    const isBatch = Array.isArray(worldNames);
+    const count = isBatch ? worldNames.length : 1;
+    const CREATE_NEW_VAL = '__slm_create_new_folder__';
+    const reserved = new Set(['uncategorized', '未分类']);
+
     return openSubModal({
-        title: '移动世界书至文件夹',
-        width: '440px',
+        title: isBatch ? `批量移动 ${count} 本世界书至文件夹` : '移动世界书至文件夹',
+        width: '460px',
         build({ body, footer, close }) {
             const desc = document.createElement('p');
             desc.className = 'slm-field-hint';
-            desc.textContent = `选择“${worldName}”所属的文件夹（仅影响分类展示，不改变世界书绑定关系）：`;
+            desc.textContent = isBatch
+                ? `选择将已选的 ${count} 本世界书移入的文件夹（仅影响分类展示，不改变世界书绑定关系）：`
+                : `选择“${worldName}”所属的文件夹（仅影响分类展示，不改变世界书绑定关系）：`;
 
             const select = document.createElement('select');
             select.className = 'slm-select';
+            select.id = 'slm-move-folder-select';
 
             const uncatOpt = document.createElement('option');
             uncatOpt.value = '';
@@ -335,9 +344,45 @@ export function moveWorldFolderDialog({ worldName, folders = [], currentFolderId
                 opt.textContent = f.name;
                 select.appendChild(opt);
             }
+
+            const newOpt = document.createElement('option');
+            newOpt.value = CREATE_NEW_VAL;
+            newOpt.textContent = '+ 新建文件夹并移入…';
+            select.appendChild(newOpt);
+
             select.value = currentFolderId || '';
 
-            body.append(desc, select);
+            const newWrap = document.createElement('div');
+            newWrap.className = 'slm-field-group slm-hidden';
+
+            const newLabel = document.createElement('label');
+            newLabel.className = 'slm-field-label';
+            newLabel.textContent = '新文件夹名称';
+
+            const newInput = document.createElement('input');
+            newInput.type = 'text';
+            newInput.id = 'slm-move-new-folder-input';
+            newInput.className = 'slm-input';
+            newInput.maxLength = 80;
+            newInput.placeholder = '例如：乃琳世界书、常用设定…';
+            newInput.autocomplete = 'off';
+
+            const errEl = document.createElement('div');
+            errEl.className = 'slm-field-error slm-hidden';
+
+            newWrap.append(newLabel, newInput, errEl);
+
+            const syncNewVisibility = () => {
+                const isNew = select.value === CREATE_NEW_VAL;
+                newWrap.classList.toggle('slm-hidden', !isNew);
+                errEl.classList.add('slm-hidden');
+                if (isNew) {
+                    requestAnimationFrame(() => newInput.focus());
+                }
+            };
+            select.addEventListener('change', syncNewVisibility);
+
+            body.append(desc, select, newWrap);
 
             const cancelBtn = document.createElement('button');
             cancelBtn.type = 'button';
@@ -348,8 +393,36 @@ export function moveWorldFolderDialog({ worldName, folders = [], currentFolderId
             const okBtn = document.createElement('button');
             okBtn.type = 'button';
             okBtn.className = 'slm-btn slm-btn-primary';
-            okBtn.textContent = '移动';
-            okBtn.addEventListener('click', () => close(select.value));
+            okBtn.textContent = isBatch ? `移动 ${count} 本` : '移动';
+
+            const submit = () => {
+                if (select.value === CREATE_NEW_VAL) {
+                    const name = newInput.value.trim();
+                    let errMsg = '';
+                    if (!name) errMsg = '文件夹名称不能为空';
+                    else if (name.length > 80) errMsg = '文件夹名称不能超过 80 个字符';
+                    else if (reserved.has(name.toLowerCase())) errMsg = '“未分类”为系统保留名称';
+                    else if (folders.some(f => f.name.toLowerCase() === name.toLowerCase())) errMsg = '已存在同名文件夹';
+
+                    if (errMsg) {
+                        errEl.textContent = errMsg;
+                        errEl.classList.remove('slm-hidden');
+                        newInput.focus();
+                        return;
+                    }
+                    close({ folderId: '', createFolderName: name });
+                    return;
+                }
+                close({ folderId: select.value, createFolderName: '' });
+            };
+
+            okBtn.addEventListener('click', submit);
+            newInput.addEventListener('keydown', e => {
+                if (e.key === 'Enter' && !e.isComposing) {
+                    e.preventDefault();
+                    submit();
+                }
+            });
 
             footer.append(cancelBtn, okBtn);
             requestAnimationFrame(() => select.focus());
