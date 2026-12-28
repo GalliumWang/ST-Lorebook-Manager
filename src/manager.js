@@ -1,7 +1,7 @@
 // Main Two-Column Lorebook Workbench Controller for ST-Lorebook-Manager.
 // Pure native DOM (zero iframe, zero AI/scraper bloat, 100% `slm-*` namespace).
 
-import { debounce, deepClone, esc, estimateTokens, isIncompleteRegexToken, sanitizeWorldName, splitKeywordTokens, uidKey } from './utils.js';
+import { compareNatural, debounce, deepClone, esc, estimateTokens, isIncompleteRegexToken, sanitizeWorldName, splitKeywordTokens, uidKey } from './utils.js';
 import {
     LOGIC_OPTIONS,
     MATCH_SOURCES,
@@ -648,7 +648,7 @@ export function createLorebookManager({ adapter, folderStore, onOpenChange = nul
         for (const key of selectedWorldTags) {
             if (!options.has(key)) options.set(key, { key, tag: key, count: 0 });
         }
-        return [...options.values()].sort((a, b) => a.tag.localeCompare(b.tag, 'zh-CN'));
+        return [...options.values()].sort((a, b) => compareNatural(a.tag, b.tag));
     }
 
     function worldMatchesTags(world) {
@@ -705,15 +705,15 @@ export function createLorebookManager({ adapter, folderStore, onOpenChange = nul
         return [...list].sort((a, b) => {
             switch (worldSort) {
                 case 'name-desc':
-                    return b.file_id.localeCompare(a.file_id, 'zh-CN', { sensitivity: 'base' });
+                    return compareNatural(b.file_id, a.file_id);
                 case 'entries':
-                    return (countOf(b) - countOf(a)) || a.file_id.localeCompare(b.file_id, 'zh-CN', { sensitivity: 'base' });
+                    return (countOf(b) - countOf(a)) || compareNatural(a.file_id, b.file_id);
                 case 'linked':
                     return (totalUsageCount(b.file_id) - totalUsageCount(a.file_id))
-                        || a.file_id.localeCompare(b.file_id, 'zh-CN', { sensitivity: 'base' });
+                        || compareNatural(a.file_id, b.file_id);
                 case 'name':
                 default:
-                    return a.file_id.localeCompare(b.file_id, 'zh-CN', { sensitivity: 'base' });
+                    return compareNatural(a.file_id, b.file_id);
             }
         });
     }
@@ -1198,7 +1198,7 @@ export function createLorebookManager({ adapter, folderStore, onOpenChange = nul
                     return ka.localeCompare(kb, 'zh-CN', { numeric: true });
                 }
                 case 'title':
-                    return entryTitle(a).localeCompare(entryTitle(b), 'zh-CN', { sensitivity: 'base' });
+                    return compareNatural(entryTitle(a), entryTitle(b));
                 case 'position':
                     return ((Number(a.position) || 0) - (Number(b.position) || 0))
                         || ((Number(a.order) ?? 100) - (Number(b.order) ?? 100));

@@ -9,7 +9,7 @@ const PROJECT_ROOT = path.resolve(__dirname, '..');
 
 test('style.css & manifest.json: strict slm-* CSS namespace, z-index contract, viewport sizing, and lifecycle hooks', () => {
     const manifest = JSON.parse(fs.readFileSync(path.join(PROJECT_ROOT, 'manifest.json'), 'utf8'));
-    assert.equal(manifest.version, '1.1.1');
+    assert.equal(manifest.version, '1.1.2');
     assert.deepEqual(manifest.hooks, {
         activate: 'onActivate',
         enable: 'onEnable',

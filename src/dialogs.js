@@ -2,7 +2,7 @@
 // All modals use z-index: 3100, pointerdown+click backdrop guards, and scoped Escape handling
 // (never dispatching synthetic Escape events to document).
 
-import { esc, sanitizeWorldName } from './utils.js';
+import { compareNatural, esc, sanitizeWorldName } from './utils.js';
 import { POSITION_OPTIONS, ROLE_OPTIONS } from './schema.js';
 
 const activeClosers = new Set();
@@ -498,7 +498,9 @@ export function pickTargetWorldDialog({
             const listEl = document.createElement('div');
             listEl.className = 'slm-picker-list';
 
-            const available = worlds.filter(w => w.file_id !== excludeWorld);
+            const available = worlds
+                .filter(w => w.file_id !== excludeWorld)
+                .sort((a, b) => compareNatural(a.file_id, b.file_id));
 
             const cancelBtn = document.createElement('button');
             cancelBtn.type = 'button';

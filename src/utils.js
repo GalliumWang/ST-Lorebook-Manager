@@ -13,6 +13,20 @@ export function esc(value) {
     return String(value).replace(/[&<>"']/g, ch => HTML_ESCAPE_MAP[ch]);
 }
 
+const NATURAL_COLLATOR = new Intl.Collator('zh-CN', { sensitivity: 'base', numeric: true });
+const TIE_BREAKER_COLLATOR = new Intl.Collator('zh-CN');
+
+/**
+ * Natural locale-aware string comparator (zh-CN, case-insensitive, numeric-aware).
+ * Ensures names with numeric segments (e.g. `XXX_16_...` vs `XXX_157_...`) sort by
+ * numeric value instead of lexicographical digit order, with deterministic tie-breaking.
+ */
+export function compareNatural(a, b) {
+    const sa = String(a ?? '');
+    const sb = String(b ?? '');
+    return NATURAL_COLLATOR.compare(sa, sb) || TIE_BREAKER_COLLATOR.compare(sa, sb);
+}
+
 /**
  * Generates an RFC-4122-shaped ID safe across both HTTPS/localhost and HTTP LAN contexts.
  * Matches /^[\w-]{1,80}$/ required by _cl_lorebook_folders.json schema.

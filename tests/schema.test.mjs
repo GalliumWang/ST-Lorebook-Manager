@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 
 import {
     canonicalUidFromKey,
+    compareNatural,
     esc,
     estimateTokens,
     generateId,
@@ -75,6 +76,38 @@ test('utils: esc, sanitizeWorldName, uidKey, canonicalUidFromKey, utf8ToBase64, 
 
     assert.equal(estimateTokens(''), 0);
     assert.ok(estimateTokens('这是一段中文设定文本，包含若干角色背景。') > 5);
+
+    // Natural numeric-aware sorting for lorebook names with `XXX_[number]` prefixes
+    const sampleNames = [
+        '乃琳世界书_157_综合精粹_纯享1V1',
+        '乃琳世界书_158_综合精粹_纯享1V1',
+        '乃琳世界书_159_综合精粹_纯享1V1',
+        '乃琳世界书_16_固定极简_幻梦叠影',
+        '乃琳世界书_160_综合精粹_纯享1V1',
+        '乃琳世界书_2_开篇设定',
+        '乃琳世界书_01_序章',
+        '乃琳世界书_1_序章',
+    ];
+    assert.deepEqual([...sampleNames].sort(compareNatural), [
+        '乃琳世界书_01_序章',
+        '乃琳世界书_1_序章',
+        '乃琳世界书_2_开篇设定',
+        '乃琳世界书_16_固定极简_幻梦叠影',
+        '乃琳世界书_157_综合精粹_纯享1V1',
+        '乃琳世界书_158_综合精粹_纯享1V1',
+        '乃琳世界书_159_综合精粹_纯享1V1',
+        '乃琳世界书_160_综合精粹_纯享1V1',
+    ]);
+    assert.deepEqual([...sampleNames].sort((a, b) => compareNatural(b, a)), [
+        '乃琳世界书_160_综合精粹_纯享1V1',
+        '乃琳世界书_159_综合精粹_纯享1V1',
+        '乃琳世界书_158_综合精粹_纯享1V1',
+        '乃琳世界书_157_综合精粹_纯享1V1',
+        '乃琳世界书_16_固定极简_幻梦叠影',
+        '乃琳世界书_2_开篇设定',
+        '乃琳世界书_1_序章',
+        '乃琳世界书_01_序章',
+    ]);
 });
 
 test('schema: normalizeWorldData supports numeric & string/UUID keys and preserves unknown fields', () => {
